@@ -10,6 +10,8 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Game/DMXComponent.h"
+#include "HAL/FileManager.h"
+#include "HAL/PlatformFileManager.h"
 #include "Library/DMXEntityFixturePatch.h"
 #include "Library/DMXLibrary.h"
 #include "LightFixtureActor.h"
@@ -685,6 +687,44 @@ bool FMajicLayoutActorsTest::RunTest(const FString& Parameters)
 	{
 		Actor->Destroy();
 	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMajicLayoutSaveTest, "Majic.EventLayout.Save", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMajicLayoutSaveTest::RunTest(const FString& Parameters)
+{
+	FMajicLayoutDoc Doc, Again;
+	FString Error;
+	TestTrue(TEXT("parses"), MajicEventLayout::Parse(
+		TEXT(R"({"format":"majic-event-layout","version":1,"venue":"kept","items":[]})"), Doc, Error));
+	TestTrue(TEXT("parses again"), MajicEventLayout::Parse(MajicEventLayout::Serialize(Doc), Again, Error));
+	TestTrue(TEXT("top-level field kept"), MajicEventLayout::Serialize(Again).Contains(TEXT("\"venue\"")));
+
+	const FString Path = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("MajicLayoutTest"), TEXT("save.json"));
+	IFileManager& Files = IFileManager::Get();
+	IPlatformFile& Platform = FPlatformFileManager::Get().GetPlatformFile();
+	Platform.SetReadOnly(*Path, false);
+	Files.DeleteDirectory(*(Path + TEXT(".tmp")), false, true);
+	Files.Delete(*(Path + TEXT(".tmp")));
+	FFileHelper::SaveStringToFile(TEXT("original"), *Path);
+
+	FString Text;
+	Files.MakeDirectory(*(Path + TEXT(".tmp")), true);
+	TestFalse(TEXT("save fails when the temporary file cannot be written"), MajicEventLayout::SaveFile(Path, Doc, Error));
+	FFileHelper::LoadFileToString(Text, *Path);
+	TestEqual(TEXT("file untouched"), Text, FString(TEXT("original")));
+	Files.DeleteDirectory(*(Path + TEXT(".tmp")), false, true);
+
+	FFileHelper::SaveStringToFile(TEXT("original"), *Path);
+	Platform.SetReadOnly(*Path, true);
+	TestFalse(TEXT("save to a read-only file fails"), MajicEventLayout::SaveFile(Path, Doc, Error));
+	FFileHelper::LoadFileToString(Text, *Path);
+	TestEqual(TEXT("read-only file untouched"), Text, FString(TEXT("original")));
+	Platform.SetReadOnly(*Path, false);
+
+	TestTrue(TEXT("normal save succeeds"), MajicEventLayout::SaveFile(Path, Doc, Error));
+	TestTrue(TEXT("saved file loads"), MajicEventLayout::LoadFile(Path, Again, Error));
+	TestFalse(TEXT("no temporary file left"), Files.FileExists(*(Path + TEXT(".tmp"))));
 	return true;
 }
 

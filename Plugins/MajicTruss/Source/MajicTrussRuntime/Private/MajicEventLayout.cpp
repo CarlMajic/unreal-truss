@@ -1,5 +1,7 @@
 #include "MajicEventLayout.h"
 
+#include "HAL/FileManager.h"
+#include "HAL/PlatformFileManager.h"
 #include "Misc/FileHelper.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -78,6 +80,7 @@ bool Parse(const FString& JsonText, FMajicLayoutDoc& OutDoc, FString& OutError)
 	{
 		OutDoc.Event = *EventObject;
 	}
+	OutDoc.Root = Root;
 
 	const TArray<TSharedPtr<FJsonValue>>* ItemValues = nullptr;
 	if (!Root->TryGetArrayField(TEXT("items"), ItemValues))
@@ -143,6 +146,10 @@ bool Parse(const FString& JsonText, FMajicLayoutDoc& OutDoc, FString& OutError)
 FString Serialize(const FMajicLayoutDoc& Doc)
 {
 	const TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
+	if (Doc.Root.IsValid())
+	{
+		Root->Values = Doc.Root->Values;
+	}
 	Root->SetStringField(TEXT("format"), FormatName);
 	Root->SetNumberField(TEXT("version"), 1);
 	if (Doc.Event.IsValid())
@@ -177,9 +184,18 @@ bool LoadFile(const FString& FilePath, FMajicLayoutDoc& OutDoc, FString& OutErro
 
 bool SaveFile(const FString& FilePath, const FMajicLayoutDoc& Doc, FString& OutError)
 {
-	if (!FFileHelper::SaveStringToFile(Serialize(Doc), *FilePath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+	// Write beside the file and then swap, so that a failed write leaves the old layout alone.
+	const FString TempPath = FilePath + TEXT(".tmp");
+	if (FPlatformFileManager::Get().GetPlatformFile().IsReadOnly(*FilePath)
+		|| !FFileHelper::SaveStringToFile(Serialize(Doc), *TempPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
 	{
 		OutError = FString::Printf(TEXT("Could not write %s."), *FilePath);
+		return false;
+	}
+	// Move removes the old file before renaming, so the new copy is kept if it fails.
+	if (!IFileManager::Get().Move(*FilePath, *TempPath, true))
+	{
+		OutError = FString::Printf(TEXT("Could not write %s. The new layout is in %s."), *FilePath, *TempPath);
 		return false;
 	}
 	return true;

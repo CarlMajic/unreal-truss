@@ -28,6 +28,9 @@ struct MAJICTRUSSRUNTIME_API FMajicLayoutDoc
 {
 	TSharedPtr<FJsonObject> Event;
 	TArray<FMajicLayoutItem> Items;
+
+	// The file as read, so that top-level fields this plugin does not use are written back.
+	TSharedPtr<FJsonObject> Root;
 };
 
 namespace MajicEventLayout
