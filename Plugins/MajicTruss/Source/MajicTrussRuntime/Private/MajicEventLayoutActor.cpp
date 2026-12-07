@@ -3,9 +3,14 @@
 #include "DrapeRunActor.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "Game/DMXComponent.h"
+#include "Library/DMXEntityFixturePatch.h"
+#include "Library/DMXLibrary.h"
+#include "LightFixtureActor.h"
 #include "MBPWallActor.h"
 #include "MajicEventLayout.h"
 #include "MajicLayoutStampComponent.h"
+#include "Math/RotationMatrix.h"
 #include "Misc/FileHelper.h"
 #include "Misc/MessageDialog.h"
 #include "Misc/Paths.h"
@@ -31,6 +36,8 @@ const TCHAR* TypeStage = TEXT("stage");
 const TCHAR* TypeTruss = TEXT("truss");
 const TCHAR* TypeDrape = TEXT("drape");
 const TCHAR* TypeMbp = TEXT("mbp_wall");
+const TCHAR* TypeLightMount = TEXT("light_mount");
+const TCHAR* TypeFloorLight = TEXT("floor_light");
 
 // ---- JSON helpers ----------------------------------------------------------------------
 
@@ -687,6 +694,256 @@ void CollectStampedIds(UWorld& World, TSet<FString>& OutIds)
 	}
 }
 
+bool ReadLightVector(const FObj& Params, const TCHAR* Field, FVector& Out)
+{
+	const TArray<TSharedPtr<FJsonValue>>* Values = nullptr;
+	if (!Params.IsValid() || !Params->TryGetArrayField(Field, Values) || Values->Num() != 3)
+	{
+		return false;
+	}
+	for (int32 Index = 0; Index < 3; ++Index)
+	{
+		const TSharedPtr<FJsonValue>& Value = (*Values)[Index];
+		if (!Value.IsValid() || Value->Type != EJson::Number
+			|| !Value->TryGetNumber(Out[Index]) || !FMath::IsFinite(Out[Index]))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+FVector EventToUnrealVector(const FVector& Value)
+{
+	// Match the existing Event Layout floor mapping. Unreal mirrors event Y.
+	return FVector(Value.X, -Value.Y, Value.Z);
+}
+
+bool ReadLightMount(const FObj& Params, FTransform& Out, FString& Error)
+{
+	FVector Bore, Axis, Away;
+	if (!ReadLightVector(Params, TEXT("bore_center_m"), Bore)
+		|| !ReadLightVector(Params, TEXT("chord_axis"), Axis)
+		|| !ReadLightVector(Params, TEXT("mount_outward"), Away))
+	{
+		Error = TEXT("expected three finite numbers in bore_center_m, chord_axis and mount_outward");
+		return false;
+	}
+	if (!FMath::IsNearlyEqual(Axis.Size(), 1.0, 0.0001)
+		|| !FMath::IsNearlyEqual(Away.Size(), 1.0, 0.0001)
+		|| !FMath::IsNearlyZero(FVector::DotProduct(Axis, Away), 0.0001))
+	{
+		Error = TEXT("the chord axis and mount outward direction must be perpendicular unit vectors");
+		return false;
+	}
+	// Use the same local mount axes as Unreal's interactive light placement.
+	// Construct a proper rotation from the two reflected directions.
+	const FQuat Rotation = FRotationMatrix::MakeFromXZ(EventToUnrealVector(Axis), EventToUnrealVector(Away)).ToQuat();
+	const FVector Location = EventToUnrealVector(Bore) * 100.0;
+	if (Location.ContainsNaN())
+	{
+		Error = TEXT("the bore-center position is outside the supported numeric range");
+		return false;
+	}
+	Out = FTransform(Rotation, Location);
+	return true;
+}
+
+bool PlaceImportedLight(ALightFixtureActor& Light, ATrussStructureActor* Truss, const FTransform& Mount)
+{
+	Light.Modify();
+	Light.SlingType = Mount.GetUnitAxis(EAxis::Z).Z < 0 ? ETrussSlingType::UnderSlung : ETrussSlingType::OverSlung;
+	Light.bAutoAttachToNearestTrussOnMove = false;
+	if (Truss)
+	{
+		return Light.AttachToTrussAtWorldTransform(Truss, Mount);
+	}
+	Light.DetachFromTruss();
+	Light.SetActorTransform(Mount);
+	return true;
+}
+
+ALightFixtureActor* ImportLight(UWorld& World, const FMajicLayoutItem& Item,
+	const TMap<FString, FMajicLayoutLightAsset>& Assets, const TMap<FString, ATrussStructureActor*>& Trusses,
+	ALightFixtureActor* ExistingLight, const FMajicLayoutLightAsset*& OutAsset, FString& Error)
+{
+	const bool bFloor = Item.Type == TypeFloorLight;
+	FTransform Mount;
+	if (bFloor)
+	{
+		FVector Point;
+		double Yaw;
+		if (!ReadLightVector(Item.Params, TEXT("floor_point_m"), Point)
+			|| !Item.Params->HasTypedField<EJson::Number>(TEXT("yaw_deg"))
+			|| !Item.Params->TryGetNumberField(TEXT("yaw_deg"), Yaw) || !FMath::IsFinite(Yaw))
+		{
+			Error = TEXT("expected a finite floor_point_m and yaw_deg");
+			return nullptr;
+		}
+		Mount = FTransform(FRotator(0, -FMath::Fmod(Yaw, 360.0), 0), EventToUnrealVector(Point) * 100.0);
+		if (Mount.ContainsNaN())
+		{
+			Error = TEXT("the floor position is outside the supported numeric range");
+			return nullptr;
+		}
+	}
+	else if (!ReadLightMount(Item.Params, Mount, Error))
+	{
+		return nullptr;
+	}
+	const FString Hardware = Str(Item.Params, TEXT("hardware_key"), TEXT(""));
+	FString Fixture;
+	if (Item.Params->HasField(TEXT("fixture_key")) && !Item.Params->HasTypedField<EJson::Null>(TEXT("fixture_key"))
+		&& (!Item.Params->TryGetStringField(TEXT("fixture_key"), Fixture) || Fixture.IsEmpty()))
+	{
+		Error = TEXT("fixture_key must be a nonempty string or null");
+		return nullptr;
+	}
+	if (bFloor ? Fixture.IsEmpty() : Hardware != TEXT("half-cheese-burger"))
+	{
+		Error = bFloor ? TEXT("floor light requires a fixture_key") : FString::Printf(TEXT("unsupported hardware '%s'"), *Hardware);
+		return nullptr;
+	}
+	const FString& Key = Fixture.IsEmpty() ? Hardware : Fixture;
+	const FMajicLayoutLightAsset* Asset = Assets.Find(Key);
+	OutAsset = Fixture.IsEmpty() ? nullptr : Asset;
+	const FString TrussId = bFloor ? FString() : Str(Item.Params, TEXT("truss_id"), TEXT(""));
+	ATrussStructureActor* Truss = Trusses.FindRef(TrussId);
+	if (ExistingLight)
+	{
+		const FObj Previous = FromText(FindStamp(ExistingLight)->ParamsJson);
+		if (Str(Previous, TEXT("fixture_key"), TEXT("")) != Fixture
+			|| Previous->HasField(TEXT("floor_point_m")) != bFloor)
+		{
+			Error = TEXT("fixture model or placement type changed for an existing ID; use a new ID for a replacement fixture");
+			return nullptr;
+		}
+		if (!PlaceImportedLight(*ExistingLight, Truss, Mount))
+		{
+			Error = FString::Printf(TEXT("could not attach the light to truss '%s'"), *TrussId);
+			return nullptr;
+		}
+		return ExistingLight;
+	}
+	UClass* FixtureClass = Asset ? Asset->FixtureClass.LoadSynchronous() : nullptr;
+	if (!FixtureClass || FixtureClass->HasAnyClassFlags(CLASS_Abstract) || FixtureClass->IsChildOf(ALightFixtureActor::StaticClass()))
+	{
+		Error = FString::Printf(TEXT("no usable Unreal fixture Blueprint mapped for '%s' in Layout Light Assets"), *Key);
+		return nullptr;
+	}
+
+	UClass* WrapperClass = LoadClass<ALightFixtureActor>(nullptr, TEXT("/Game/Majic_Gear/Lighting/BP_LightFixture.BP_LightFixture_C"));
+	FActorSpawnParameters Spawn;
+	Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	Spawn.ObjectFlags |= RF_Transactional;
+	ALightFixtureActor* Light = World.SpawnActor<ALightFixtureActor>(
+		WrapperClass ? WrapperClass : ALightFixtureActor::StaticClass(), Mount, Spawn);
+	if (!Light)
+	{
+		Error = TEXT("could not spawn the light actor");
+		return nullptr;
+	}
+	Light->FixtureClass = FixtureClass;
+	Light->FixturePlacementOffsetCm = bFloor ? Asset->PlacementOffsetCm : Light->FixturePlacementOffsetCm + Asset->PlacementOffsetCm;
+	Light->FixturePlacementRotation = bFloor ? Asset->PlacementRotation : (Asset->PlacementRotation.Quaternion()
+		* Light->FixturePlacementRotation.Quaternion()).Rotator();
+	Light->FixtureScale = bFloor ? Asset->PlacementScale : Light->FixtureScale * Asset->PlacementScale;
+	if (!PlaceImportedLight(*Light, Truss, Mount))
+	{
+		Light->Destroy();
+		Error = FString::Printf(TEXT("could not attach the light to truss '%s'"), *TrussId);
+		return nullptr;
+	}
+	if (Light->DMX)
+	{
+		Light->DMX->SetFixturePatch(nullptr);
+	}
+	Light->RebuildFixture();
+	return Light;
+}
+
+FString AutoPatchImportedLight(ALightFixtureActor& Light, const FMajicLayoutLightAsset& Asset,
+	UDMXLibrary* Library, const FMajicLayoutItem& Item)
+{
+	if (!Light.DMX || Light.DMX->GetFixturePatch())
+	{
+		return FString();
+	}
+	if (!Library || Asset.DMXFixtureType.IsEmpty() || Asset.DMXMode.IsEmpty())
+	{
+		return TEXT("unpatched: configure a DMX library, fixture type and mode in Layout Light Assets");
+	}
+	UDMXEntityFixtureType* FixtureType = nullptr;
+	for (UDMXEntityFixtureType* Candidate : Library->GetEntitiesTypeCast<UDMXEntityFixtureType>())
+	{
+		if (Candidate->GetDisplayName() == Asset.DMXFixtureType)
+		{
+			FixtureType = Candidate;
+			break;
+		}
+	}
+	const int32 ModeIndex = FixtureType ? FixtureType->Modes.IndexOfByPredicate(
+		[&Asset](const FDMXFixtureMode& Mode) { return Mode.ModeName == Asset.DMXMode; }) : INDEX_NONE;
+	constexpr int32 ChannelsPerUniverse = 512;
+	const int32 Span = ModeIndex != INDEX_NONE ? FixtureType->Modes[ModeIndex].ChannelSpan : 0;
+	if (Span < 1 || Span > ChannelsPerUniverse)
+	{
+		return FString::Printf(TEXT("unpatched: library has no valid mode '%s' for fixture type '%s'"),
+			*Asset.DMXMode, *Asset.DMXFixtureType);
+	}
+
+	TArray<int32> Universes = Library->GetAllLocalUniversesIDsInPorts().Array();
+	Universes.Sort();
+	const auto Patches = Library->GetEntitiesTypeCast<UDMXEntityFixturePatch>();
+	for (const int32 Universe : Universes)
+	{
+		TBitArray<> Occupied(false, ChannelsPerUniverse);
+		for (const UDMXEntityFixturePatch* Patch : Patches)
+		{
+			if (Patch->GetUniverseID() != Universe || Patch->GetChannelSpan() <= 0)
+			{
+				continue;
+			}
+			const int32 Start = Patch->GetStartingChannel() - 1;
+			const int32 End = FMath::Min(ChannelsPerUniverse, Start + Patch->GetChannelSpan());
+			for (int32 Index = FMath::Max(0, Start); Index < End; ++Index)
+			{
+				Occupied[Index] = true;
+			}
+		}
+		int32 FreeCount = 0;
+		for (int32 Index = 0; Index < ChannelsPerUniverse; ++Index)
+		{
+			FreeCount = Occupied[Index] ? 0 : FreeCount + 1;
+			if (FreeCount < Span)
+			{
+				continue;
+			}
+			FDMXEntityFixturePatchConstructionParams Params;
+			Params.FixtureTypeRef.SetEntity(FixtureType);
+			Params.ActiveMode = ModeIndex;
+			Params.UniverseID = Universe;
+			Params.StartingAddress = Index - Span + 2;
+#if WITH_EDITOR
+			Params.DefaultTransform = Light.GetActorTransform();
+#endif
+			Library->Modify();
+			UDMXEntityFixturePatch* Patch = UDMXEntityFixturePatch::CreateFixturePatchInLibrary(Params,
+				FString::Printf(TEXT("%s [%s]"), *FixtureType->GetDisplayName(), *Item.Id));
+			if (!Patch)
+			{
+				return TEXT("unpatched: Unreal could not create the fixture patch");
+			}
+			Light.DMX->Modify();
+			Light.DMX->SetFixturePatch(Patch);
+			Light.RefreshDMXBinding();
+			return FString::Printf(TEXT("patched at %d.%d (%d channels, %s)"), Universe, Params.StartingAddress, Span, *Asset.DMXMode);
+		}
+	}
+	return Universes.IsEmpty() ? TEXT("unpatched: the DMX library has no configured local universes")
+		: FString::Printf(TEXT("unpatched: no contiguous block of %d DMX channels in the library's configured universes"), Span);
+}
+
 template <typename T>
 void ExportActors(UWorld& World, const TCHAR* Type, const TCHAR* IdPrefix, TSet<FString>& UsedIds, TArray<FMajicLayoutItem>& OutItems, TArray<FString>& OutNotes,
 	TFunctionRef<FObj(T&, const FObj& Stamped, TArray<FString>& Notes)> ReadParams, TFunctionRef<FVector(T&)> GetOrigin)
@@ -725,6 +982,23 @@ AMajicEventLayoutActor::AMajicEventLayoutActor()
 	PrimaryActorTick.bCanEverTick = false;
 	SceneRoot = CreateDefaultSubobject<USceneComponent>(TEXT("SceneRoot"));
 	SetRootComponent(SceneRoot);
+	LayoutLightAssets.FindOrAdd(TEXT("aura")).FixtureClass = TSoftClassPtr<AActor>(
+		FSoftObjectPath(TEXT("/Game/Majic_Gear/Lighting/BP_Aura.BP_Aura_C")));
+	LayoutLightAssets.FindOrAdd(TEXT("axiom")).FixtureClass = TSoftClassPtr<AActor>(
+		FSoftObjectPath(TEXT("/Game/Majic_Gear/Lighting/BP_Axiom.BP_Axiom_C")));
+	LayoutLightAssets.FindOrAdd(TEXT("lustr")).FixtureClass = TSoftClassPtr<AActor>(
+		FSoftObjectPath(TEXT("/Game/Majic_Gear/Lighting/BP_Lustr.BP_Lustr_C")));
+	LayoutLightAssets.FindOrAdd(TEXT("outpost-ranger")).FixtureClass = TSoftClassPtr<AActor>(
+		FSoftObjectPath(TEXT("/Game/Majic_Gear/Lighting/BP_OutpostRanger.BP_OutpostRanger_C")));
+	LayoutLightAssets.FindOrAdd(TEXT("skybox")).FixtureClass = TSoftClassPtr<AActor>(
+		FSoftObjectPath(TEXT("/Game/Majic_Gear/Lighting/BP_Skybox.BP_Skybox_C")));
+	LayoutLightAssets[TEXT("aura")].DMXFixtureType = TEXT("MAC Aura XB");
+	LayoutLightAssets[TEXT("aura")].DMXMode = TEXT("Standard");
+	LayoutLightAssets[TEXT("lustr")].DMXFixtureType = TEXT("S4 Series 3 Lustr X8 36Deg");
+	LayoutLightAssets[TEXT("lustr")].DMXMode = TEXT("Direct");
+	LayoutLightAssets[TEXT("outpost-ranger")].DMXFixtureType = TEXT("Outpost Ranger");
+	LayoutLightAssets[TEXT("outpost-ranger")].DMXMode = TEXT("9 Channel Mode");
+	LayoutDMXLibrary = TSoftObjectPtr<UDMXLibrary>(FSoftObjectPath(TEXT("/Game/DMX_Lights/DMX_MovingHead.DMX_MovingHead")));
 }
 
 bool AMajicEventLayoutActor::ImportLayoutFile(const FString& FilePath, TArray<FString>& OutLines)
@@ -749,6 +1023,7 @@ bool AMajicEventLayoutActor::ImportLayoutFile(const FString& FilePath, TArray<FS
 
 	int32 Built = 0;
 	int32 Skipped = 0;
+	int32 Updated = 0;
 	for (const FMajicLayoutItem& Item : Doc.Items)
 	{
 		const bool bStage = Item.Type == TypeStage;
@@ -821,7 +1096,56 @@ bool AMajicEventLayoutActor::ImportLayoutFile(const FString& FilePath, TArray<FS
 		++Built;
 	}
 
-	OutLines.Insert(FString::Printf(TEXT("Imported %d item(s)%s."), Built, Skipped > 0 ? *FString::Printf(TEXT(", %d failed"), Skipped) : TEXT("")), 0);
+	TMap<FString, ATrussStructureActor*> Trusses;
+	for (TActorIterator<ATrussStructureActor> It(World); It; ++It)
+	{
+		if (const UMajicLayoutStampComponent* Stamp = FindStamp(*It); Stamp && !Stamp->ItemId.IsEmpty())
+		{
+			Trusses.Add(Stamp->ItemId, *It);
+		}
+	}
+	TMap<FString, ALightFixtureActor*> ExistingLights;
+	for (TActorIterator<ALightFixtureActor> It(World); It; ++It)
+	{
+		if (const UMajicLayoutStampComponent* Stamp = FindStamp(*It); Stamp && !Stamp->ItemId.IsEmpty())
+		{
+			ExistingLights.Add(Stamp->ItemId, *It);
+		}
+	}
+	for (const FMajicLayoutItem& Item : Doc.Items)
+	{
+		if (Item.Type != TypeLightMount && Item.Type != TypeFloorLight)
+		{
+			continue;
+		}
+		ALightFixtureActor* ExistingLight = ExistingLights.FindRef(Item.Id);
+		if (!ExistingLight && ExistingIds.Contains(Item.Id))
+		{
+			OutLines.Add(FString::Printf(TEXT("Skipped '%s': already in the level."), *Item.Id));
+			continue;
+		}
+		FString ItemError;
+		const FMajicLayoutLightAsset* Asset = nullptr;
+		ALightFixtureActor* Light = ImportLight(*World, Item, LayoutLightAssets, Trusses, ExistingLight, Asset, ItemError);
+		if (!Light)
+		{
+			OutLines.Add(FString::Printf(TEXT("Skipped light '%s': %s."), *Item.Id, *ItemError));
+			++Skipped;
+			continue;
+		}
+		SetActorName(Light, Item.Name);
+		StampActor(Light, Item.Id, Item.Name, Item.Params);
+		if (Asset && Light->DMX && !Light->DMX->GetFixturePatch())
+		{
+			const FString Result = AutoPatchImportedLight(*Light, *Asset, LayoutDMXLibrary.LoadSynchronous(), Item);
+			OutLines.Add(FString::Printf(TEXT("'%s': %s."), *Item.Id, *Result));
+		}
+		if (ExistingLight) { ++Updated; } else { ++Built; }
+	}
+
+	OutLines.Insert(FString::Printf(TEXT("Imported %d item(s)%s%s."), Built,
+		Updated > 0 ? *FString::Printf(TEXT(", updated %d light(s)"), Updated) : TEXT(""),
+		Skipped > 0 ? *FString::Printf(TEXT(", %d failed"), Skipped) : TEXT("")), 0);
 	if (!FilePath.IsEmpty())
 	{
 		LayoutFile = FPaths::ConvertRelativePathToFull(FilePath);

@@ -1,18 +1,25 @@
 #include "Misc/AutomationTest.h"
 
+#include "DMXFixtureActor.h"
 #include "DrapeRunActor.h"
 #include "Components/BoxComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Components/SpotLightComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "Game/DMXComponent.h"
+#include "Library/DMXEntityFixturePatch.h"
+#include "Library/DMXLibrary.h"
 #include "LightFixtureActor.h"
 #include "MBPWallActor.h"
 #include "MajicEventLayout.h"
 #include "MajicEventLayoutActor.h"
 #include "MajicLayoutStampComponent.h"
 #include "Misc/FileHelper.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "StageDeckActor.h"
 #include "TrussStructureActor.h"
@@ -21,6 +28,23 @@
 
 namespace
 {
+struct FScopedLayoutTestWorld
+{
+	UWorld* World = UWorld::CreateWorld(EWorldType::EditorPreview, false);
+	FScopedLayoutTestWorld()
+	{
+		if (World) { GEngine->CreateNewWorldContext(EWorldType::EditorPreview).SetCurrentWorld(World); }
+	}
+	~FScopedLayoutTestWorld()
+	{
+		if (World)
+		{
+			World->DestroyWorld(false);
+			GEngine->DestroyWorldContext(World);
+		}
+	}
+};
+
 const TCHAR* SampleLayout = TEXT(R"JSON({
   "format": "majic-event-layout",
   "version": 1,
@@ -322,17 +346,210 @@ bool FMajicLightLegacyMountTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMajicLayoutLightMountTest, "Majic.EventLayout.LightMounts", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMajicLayoutLightMountTest::RunTest(const FString& Parameters)
+{
+	FScopedLayoutTestWorld TestWorld;
+	UWorld* World = TestWorld.World;
+	if (!TestNotNull(TEXT("editor world"), World))
+	{
+		return false;
+	}
+
+	// Mount before truss deliberately. The portable pose comes from the same
+	// v1 JSON shape emitted by both Blender and Fusion.
+	const FString Json = TEXT(R"JSON({
+		"format": "majic-event-layout", "version": 1,
+		"items": [
+			{"id":"mount-ue-test-1","type":"light_mount","name":"Imported Aura",
+			 "params":{"fixture_key":"aura","hardware_key":"half-cheese-burger",
+			 "bore_center_m":[0.81,0.127,2.276],"chord_axis":[1,0,0],
+			 "mount_outward":[0,0.6,-0.8],"truss_id":"truss-ue-test-1"}},
+			{"id":"mount-ue-test-2","type":"light_mount","name":"Independent Axiom",
+			 "params":{"fixture_key":"axiom","hardware_key":"half-cheese-burger",
+			 "bore_center_m":[1,2,3],"chord_axis":[0,0,1],
+			 "mount_outward":[0,1,0],"truss_id":"missing-truss"}},
+			{"id":"mount-ue-test-3","type":"light_mount",
+			 "params":{"fixture_key":null,"hardware_key":"half-cheese-burger",
+			 "bore_center_m":[1,2,3],"chord_axis":[0,0,1],"mount_outward":[0,1,0]}},
+			{"id":"floor-ue-test-1","type":"floor_light","name":"Imported Outpost Ranger",
+			 "params":{"fixture_key":"outpost-ranger","floor_point_m":[2,3,0.4],"yaw_deg":90}},
+			{"id":"truss-ue-test-1","type":"truss","name":"Imported Run",
+			 "params":{"shape":"straight_run","length_ft":4,"height_ft":7.874016}}
+		]
+	})JSON");
+	const FString Path = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("MajicLayoutTest"), TEXT("lights.json"));
+	if (!TestTrue(TEXT("write test layout"), FFileHelper::SaveStringToFile(Json, *Path)))
+	{
+		return false;
+	}
+	AMajicEventLayoutActor* Layout = World->SpawnActor<AMajicEventLayoutActor>();
+	UDMXLibrary* OriginalLibrary = Layout->LayoutDMXLibrary.LoadSynchronous();
+	UDMXLibrary* TestLibrary = OriginalLibrary ? DuplicateObject<UDMXLibrary>(OriginalLibrary, GetTransientPackage()) : nullptr;
+	Layout->LayoutDMXLibrary = TestLibrary;
+	TestNotNull(TEXT("isolated copy of DMX library"), TestLibrary);
+	TArray<FString> Lines;
+	TestTrue(TEXT("import succeeds"), Layout->ImportLayoutFile(Path, Lines));
+	TestTrue(TEXT("an unmapped clamp is reported"), FString::Join(Lines, TEXT("\n")).Contains(TEXT("no usable Unreal fixture Blueprint mapped for 'half-cheese-burger'")));
+	ALightFixtureActor* Attached = nullptr;
+	ALightFixtureActor* Independent = nullptr;
+	ALightFixtureActor* FloorLight = nullptr;
+	ATrussStructureActor* Truss = nullptr;
+	for (TActorIterator<AActor> It(World); It; ++It)
+	{
+		const UMajicLayoutStampComponent* Stamp = It->FindComponentByClass<UMajicLayoutStampComponent>();
+		if (Stamp && Stamp->ItemId == TEXT("mount-ue-test-1")) { Attached = Cast<ALightFixtureActor>(*It); }
+		if (Stamp && Stamp->ItemId == TEXT("mount-ue-test-2")) { Independent = Cast<ALightFixtureActor>(*It); }
+		if (Stamp && Stamp->ItemId == TEXT("floor-ue-test-1")) { FloorLight = Cast<ALightFixtureActor>(*It); }
+		if (Stamp && Stamp->ItemId == TEXT("truss-ue-test-1")) { Truss = Cast<ATrussStructureActor>(*It); }
+	}
+	if (TestNotNull(TEXT("Aura"), Attached) && TestNotNull(TEXT("imported truss"), Truss))
+	{
+		TestNotNull(TEXT("spawned Aura Blueprint"), Attached->GetSpawnedFixtureActor());
+		TestTrue(TEXT("attaches by layout ID"), Attached->GetAttachParentActor() == Truss && Attached->bFreeMount);
+		TestTrue(TEXT("meters and Y reflection"), Attached->GetActorLocation().Equals(FVector(81, -12.7, 227.6), 0.001));
+		TestTrue(TEXT("roll and Y reflection"), Attached->GetActorTransform().GetUnitAxis(EAxis::Z).Equals(FVector(0, -0.6, -0.8), 0.0001));
+		Truss->AddActorWorldOffset(FVector(12, 0, 0));
+		TestTrue(TEXT("moves with truss"), Attached->GetActorLocation().Equals(FVector(93, -12.7, 227.6), 0.001));
+	}
+	if (TestNotNull(TEXT("Axiom"), Independent))
+	{
+		TestNull(TEXT("missing truss leaves independent light"), Independent->GetAttachParentActor());
+		TestTrue(TEXT("vertical chord is retained"), Independent->GetActorForwardVector().Equals(FVector::UpVector, 0.0001));
+	}
+	UDMXEntityFixturePatch* AuraPatch = Attached ? Attached->DMX->GetFixturePatch() : nullptr;
+	UDMXEntityFixturePatch* FloorPatch = FloorLight ? FloorLight->DMX->GetFixturePatch() : nullptr;
+	TestNotNull(TEXT("Aura received a patch"), AuraPatch);
+	TestNotNull(TEXT("Outpost Ranger received a patch"), FloorPatch);
+	if (FloorLight)
+	{
+		TestNull(TEXT("floor fixture stays independent"), FloorLight->GetAttachParentActor());
+		TestTrue(TEXT("floor position and heading"), FloorLight->GetActorLocation().Equals(FVector(200, -300, 40), 0.001)
+			&& FloorLight->GetActorForwardVector().Equals(-FVector::RightVector, 0.001));
+	}
+	if (AuraPatch && FloorPatch)
+	{
+		TestEqual(TEXT("Aura Standard span"), AuraPatch->GetChannelSpan(), 14);
+		TestEqual(TEXT("Outpost Ranger span"), FloorPatch->GetChannelSpan(), 9);
+		TestTrue(TEXT("patch ranges do not overlap"), AuraPatch->GetUniverseID() != FloorPatch->GetUniverseID()
+			|| AuraPatch->GetStartingChannel() + AuraPatch->GetChannelSpan() <= FloorPatch->GetStartingChannel()
+			|| FloorPatch->GetStartingChannel() + FloorPatch->GetChannelSpan() <= AuraPatch->GetStartingChannel());
+		// Reserve the first 504 channels, leaving eight at the universe boundary.
+		// Existing patches in this disposable library can overlap these reservations.
+		FDMXEntityFixturePatchConstructionParams Reserve;
+		Reserve.FixtureTypeRef.SetEntity(AuraPatch->GetFixtureType());
+		Reserve.ActiveMode = AuraPatch->GetActiveModeIndex();
+		Reserve.UniverseID = 1;
+		for (int32 Start = 1; Start <= 491; Start += 14)
+		{
+			Reserve.StartingAddress = Start;
+			UDMXEntityFixturePatch::CreateFixturePatchInLibrary(Reserve, TEXT("Test reservation"), false);
+		}
+	}
+	Lines.Reset();
+	FString Reimport = Json.Replace(TEXT("[0.81,0.127,2.276]"), TEXT("[0.95,0.127,2.276]"));
+	Reimport.ReplaceInline(TEXT("{\"id\":\"truss-ue-test-1\""), TEXT(R"JSON(
+		{"id":"floor-ue-test-2","type":"floor_light","params":{"fixture_key":"outpost-ranger","floor_point_m":[4,3,0.4],"yaw_deg":0}},
+		{"id":"mount-ue-test-4","type":"light_mount","params":{"fixture_key":"aura","hardware_key":"half-cheese-burger",
+		 "bore_center_m":[2,0.127,2.276],"chord_axis":[1,0,0],"mount_outward":[0,0.6,-0.8],"truss_id":"truss-ue-test-1"}},
+		{"id":"truss-ue-test-1")JSON"));
+	TestTrue(TEXT("write updated layout"), FFileHelper::SaveStringToFile(Reimport, *Path));
+	TestTrue(TEXT("repeat import succeeds"), Layout->ImportLayoutFile(Path, Lines));
+	if (Attached)
+	{
+		TestTrue(TEXT("reimport updates position in place"), Attached->GetActorLocation().Equals(FVector(95, -12.7, 227.6), 0.001));
+		TestTrue(TEXT("reimport retains patch"), Attached->DMX->GetFixturePatch() == AuraPatch);
+	}
+	int32 FixtureCount = 0;
+	for (TActorIterator<ALightFixtureActor> It(World); It; ++It)
+	{
+		const UMajicLayoutStampComponent* Stamp = It->FindComponentByClass<UMajicLayoutStampComponent>();
+		if (Stamp && Stamp->ItemId == TEXT("mount-ue-test-1")) { ++FixtureCount; }
+		if (Stamp && Stamp->ItemId == TEXT("floor-ue-test-2"))
+		{
+			UDMXEntityFixturePatch* NewPatch = It->DMX->GetFixturePatch();
+			TestTrue(TEXT("new instance receives a distinct patch"), NewPatch && NewPatch != FloorPatch);
+			if (NewPatch) { TestEqual(TEXT("9 channels cannot fit in the last 8 of universe 1"), NewPatch->GetUniverseID(), 2); }
+			It->Destroy();
+		}
+		if (Stamp && Stamp->ItemId == TEXT("mount-ue-test-4"))
+		{
+			UDMXEntityFixturePatch* NewPatch = It->DMX->GetFixturePatch();
+			TestTrue(TEXT("identical fixture gets its own patch"), NewPatch && NewPatch != AuraPatch);
+			ADMXFixtureActor* First = Attached ? Cast<ADMXFixtureActor>(Attached->GetSpawnedFixtureActor()) : nullptr;
+			ADMXFixtureActor* Second = Cast<ADMXFixtureActor>(It->GetSpawnedFixtureActor());
+			if (TestTrue(TEXT("both Aura instances have spotlights"), First && First->SpotLight && Second && Second->SpotLight) && NewPatch)
+			{
+				const float FirstIntensity = First->SpotLight->Intensity;
+				FDMXNormalizedAttributeValueMap Values;
+				const FDMXAttributeName Dimmer(TEXT("Dimmer"));
+				Values.Map.Add(Dimmer, 1.0f);
+				NewPatch->OnFixturePatchReceivedDMXNative.Broadcast(NewPatch, Values);
+				TestTrue(TEXT("second Aura lights up"), Second->SpotLight->Intensity > 0.0f);
+				Values.Map[Dimmer] = 0.0f;
+				NewPatch->OnFixturePatchReceivedDMXNative.Broadcast(NewPatch, Values);
+				TestEqual(TEXT("second Aura dims independently"), Second->SpotLight->Intensity, 0.0f);
+				TestEqual(TEXT("first Aura intensity is unchanged"), First->SpotLight->Intensity, FirstIntensity);
+			}
+			It->Destroy();
+		}
+	}
+	TestEqual(TEXT("no duplicate after reimport"), FixtureCount, 1);
+	if (Attached) { Attached->Destroy(); }
+	if (Independent) { Independent->Destroy(); }
+	if (FloorLight) { FloorLight->Destroy(); }
+	if (Truss) { Truss->Destroy(); }
+
+	FString SamplePath;
+	if (FParse::Value(FCommandLine::Get(), TEXT("MajicLightLayoutSample="), SamplePath))
+	{
+		FMajicLayoutDoc Sample;
+		FString SampleError;
+		if (TestTrue(TEXT("load the Blender export"), MajicEventLayout::LoadFile(SamplePath, Sample, SampleError)))
+		{
+			Lines.Reset();
+			TestTrue(TEXT("import the Blender export"), Layout->ImportLayoutFile(SamplePath, Lines));
+			for (const FString& Line : Lines) { AddInfo(Line); }
+			int32 ActualLights = 0;
+			TArray<AActor*> ImportedActors;
+			for (TActorIterator<AActor> It(World); It; ++It)
+			{
+				const UMajicLayoutStampComponent* Stamp = It->FindComponentByClass<UMajicLayoutStampComponent>();
+				if (!Stamp) { continue; }
+				const FMajicLayoutItem* Item = Sample.Items.FindByPredicate(
+					[Stamp](const FMajicLayoutItem& Row) { return Row.Id == Stamp->ItemId; });
+				if (!Item) { continue; }
+				ImportedActors.Add(*It);
+				if (ALightFixtureActor* Light = Cast<ALightFixtureActor>(*It))
+				{
+					++ActualLights;
+					TestNotNull(TEXT("real Blueprint instance"), Light->GetSpawnedFixtureActor());
+					const TArray<TSharedPtr<FJsonValue>>& Point = Item->Params->GetArrayField(TEXT("bore_center_m"));
+					const FVector Expected(100.0 * Point[0]->AsNumber(), -100.0 * Point[1]->AsNumber(), 100.0 * Point[2]->AsNumber());
+					TestTrue(TEXT("real export pose matches"), Light->GetActorLocation().Equals(Expected, 0.001));
+					TestNotNull(TEXT("real export light attached to truss"), Light->AttachedTruss.Get());
+				}
+			}
+			const int32 ExpectedLights = Sample.Items.FilterByPredicate(
+				[](const FMajicLayoutItem& Item) { return Item.Type == TEXT("light_mount"); }).Num();
+			TestTrue(TEXT("Blender export has lights"), ExpectedLights > 0);
+			TestEqual(TEXT("all Blender lights imported"), ActualLights, ExpectedLights);
+			for (AActor* Actor : ImportedActors) { Actor->Destroy(); }
+		}
+		else
+		{
+			AddError(SampleError);
+		}
+	}
+	Layout->Destroy();
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMajicLayoutActorsTest, "Majic.EventLayout.Actors", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FMajicLayoutActorsTest::RunTest(const FString& Parameters)
 {
-	UWorld* World = nullptr;
-	for (const FWorldContext& Context : GEngine->GetWorldContexts())
-	{
-		if (Context.WorldType == EWorldType::Editor && Context.World())
-		{
-			World = Context.World();
-		}
-	}
+	FScopedLayoutTestWorld TestWorld;
+	UWorld* World = TestWorld.World;
 	if (!TestNotNull(TEXT("editor world"), World))
 	{
 		return false;

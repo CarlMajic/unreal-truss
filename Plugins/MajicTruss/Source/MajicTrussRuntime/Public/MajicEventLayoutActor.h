@@ -2,10 +2,38 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "UObject/SoftObjectPtr.h"
 #include "MajicEventLayoutActor.generated.h"
 
+class UDMXLibrary;
+
+USTRUCT(BlueprintType)
+struct MAJICTRUSSRUNTIME_API FMajicLayoutLightAsset
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lighting")
+	TSoftClassPtr<AActor> FixtureClass;
+
+	// Relative to a mount frame with X along the chord and Z away from it.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lighting", meta = (Units = "cm"))
+	FVector PlacementOffsetCm = FVector::ZeroVector;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lighting")
+	FRotator PlacementRotation = FRotator::ZeroRotator;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lighting")
+	FVector PlacementScale = FVector::OneVector;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lighting|DMX")
+	FString DMXFixtureType;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Lighting|DMX")
+	FString DMXMode;
+};
+
 // Place one of these in a level, then use its Import / Export buttons in the Details panel.
-// Import builds every stage, truss, drape and MBP wall in a Majic Event Layout file at once.
+// Import also builds supported light mounts after the truss is in place.
 // Export writes the ones in the level back, keeping every other item the file holds.
 UCLASS(BlueprintType)
 class MAJICTRUSSRUNTIME_API AMajicEventLayoutActor : public AActor
@@ -22,7 +50,15 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Event Layout", meta = (FilePathFilter = "json"))
 	FString LayoutFile;
 
-	// Builds the items in the file. Items whose id is already in the level are skipped.
+	// Keys are the fixture keys used by Fusion/Blender. Use the hardware key
+	// for an optional clamp-only Blueprint, e.g. half-cheese-burger.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Event Layout|Lighting")
+	TMap<FString, FMajicLayoutLightAsset> LayoutLightAssets;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Event Layout|Lighting")
+	TSoftObjectPtr<UDMXLibrary> LayoutDMXLibrary;
+
+	// Builds new items and updates the placement of matching imported lights.
 	UFUNCTION(BlueprintCallable, Category = "Event Layout")
 	bool ImportLayoutFile(const FString& FilePath, TArray<FString>& OutLines);
 

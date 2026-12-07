@@ -375,18 +375,25 @@ bool ALightFixtureActor::AttachToTrussAtWorldLocation(ATrussStructureActor* Targ
 		return false;
 	}
 
-	const FTransform MountTransform = LocalMount * TargetTruss->GetActorTransform();
+	return AttachToTrussAtWorldTransform(TargetTruss, LocalMount * TargetTruss->GetActorTransform());
+}
+
+bool ALightFixtureActor::AttachToTrussAtWorldTransform(ATrussStructureActor* TargetTruss, const FTransform& WorldMount)
+{
+	if (!TargetTruss || !AttachToActor(TargetTruss, FAttachmentTransformRules::KeepWorldTransform))
+	{
+		return false;
+	}
 
 	AttachedTruss = TargetTruss;
 	MountDefinition.FixtureClass = GetResolvedFixtureClass();
 	MountDefinition.SlingType = SlingType;
 	bAttachedToTruss = true;
 	bFreeMount = true;
-	FreeMountLocal = LocalMount;
+	FreeMountLocal = WorldMount.GetRelativeTransform(TargetTruss->GetActorTransform());
 
 	bApplyingTrussSnap = true;
-	SetActorTransform(MountTransform);
-	AttachToActor(TargetTruss, FAttachmentTransformRules::KeepWorldTransform);
+	SetActorTransform(WorldMount);
 	bApplyingTrussSnap = false;
 	return true;
 }

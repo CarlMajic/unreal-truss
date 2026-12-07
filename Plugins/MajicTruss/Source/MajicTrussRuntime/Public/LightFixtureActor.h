@@ -114,6 +114,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Light Fixture|Truss")
 	bool AttachToTrussAtWorldLocation(ATrussStructureActor* TargetTruss, const FVector& WorldLocation);
 
+	// Preserve an explicit mount pose instead of snapping to the nearest rail.
+	bool AttachToTrussAtWorldTransform(ATrussStructureActor* TargetTruss, const FTransform& WorldMount);
+
 	UFUNCTION(BlueprintCallable, CallInEditor, Category = "Light Fixture|Truss")
 	void DetachFromTruss();
 

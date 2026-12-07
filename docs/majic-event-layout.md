@@ -8,6 +8,7 @@ Blender and Fusion use, format in `majic-layout-format/docs/FORMAT.md`).
 1. Place a **Majic Event Layout** actor (`AMajicEventLayoutActor`) in the level.
 2. In its Details panel press **Import Event Layout** and pick a file. Every stage, truss,
    drape and MBP wall in the file is built in one go, each with its name, position and rotation.
+   Supported light mounts are built after truss.
 3. Press **Export Event Layout** to write the level's stages, trusses, drapes and MBP walls to a
    file. Item types Unreal does not build (and control drapes) already in that file are kept.
 
@@ -30,6 +31,39 @@ An item's position is its origin point: the front-left corner of the footprint f
 truss, the footprint centre for a tower, the left end of the run for a drape and the left end of
 a wall.
 
+### Imported lights
+
+The importer uses the same light actors and fixture Blueprints as manual light
+placement. It mirrors the event Y axis and converts meters to centimeters, then
+places the actor at the recorded clamp bore center. Local X follows the signed
+chord direction and local Z points away from the chord. A matching truss ID
+attaches the light so it follows the truss. Without a match, the light keeps
+the recorded world pose.
+
+Floor uplights use `floor_light` records. Unreal places the light at `floor_point_m`,
+mirrors Y and `yaw_deg`, and keeps the fixture separate from the truss.
+
+**Event Layout → Lighting → Layout Light Assets** maps stable fixture keys to
+Unreal Blueprints and optional mount offsets, rotations, and scales. Aura,
+Axiom, Lustr, Outpost Ranger, and Skybox have default Blueprint mappings. Add a fixture Blueprint for
+`shape-shifter`, `leko`, or `source-4` to enable those fixtures. Use
+`half-cheese-burger` to map a standalone clamp Blueprint. The importer reports
+unmapped entries and continues. Tune the fit with the placement controls on an
+imported light, then put the same adjustments in its mapping for future imports.
+
+The same mappings select the Unreal DMX fixture type and mode. Aura Standard,
+Lustr Direct and the existing Outpost Ranger 9 Channel Mode have defaults.
+Each new mapped light gets its own patch in the first contiguous block that fits
+its mode within the configured local universes of **Layout DMX Library**.
+For Axiom and Skybox, configure a matching fixture type and mode in the library
+to enable automatic patching. Missing profiles or available space are reported
+with the import results. Save the level and DMX library to keep the assignments.
+
+Reimporting the same ID updates the actor's pose and preserves any patch already
+assigned to it, including a manual assignment. Give a replacement model a new
+ID. Both kinds of light records remain in the JSON on Unreal export. The export
+does not write changes to imported lights back into those records.
+
 ## What does not carry over
 
 | Item | Limit |
@@ -50,4 +84,7 @@ UnrealEditor-Cmd.exe UnrealTruss.uproject -ExecCmds="Automation RunTests Majic.E
 ```
 
 `Majic.EventLayout.Parse`, `.Merge`, `.Placement` and `.Actors` check reading, writing, merging,
-the placement maths, and a full import then export of one item of each type in the editor world.
+the placement maths, and a full import then export in the editor world.
+`.LightMounts` checks truss and floor fixture import, exact poses, attachment,
+DMX allocation, and patch reuse on reimport. Pass `-MajicLightLayoutSample=...` to also verify a Blender
+export containing mapped lights and their truss.
