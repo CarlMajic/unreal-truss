@@ -712,6 +712,23 @@ void RememberItems(UWorld& World, AMajicEventLayoutActor& Layout)
 	}
 }
 
+// A duplicated actor carries its original's id. The one still named after the item owns the id,
+// otherwise the first found.
+TMap<FString, AActor*> FindIdOwners(UWorld& World)
+{
+	TMap<FString, AActor*> Owners;
+	for (TActorIterator<AActor> It(&World); It; ++It)
+	{
+		const UMajicLayoutStampComponent* Stamp = FindStamp(*It);
+		if (Stamp && !Stamp->ItemId.IsEmpty()
+			&& (!Owners.Contains(Stamp->ItemId) || ActorName(*It, Stamp->ItemName) == Stamp->ItemName))
+		{
+			Owners.Add(Stamp->ItemId, *It);
+		}
+	}
+	return Owners;
+}
+
 bool ReadLightVector(const FObj& Params, const TCHAR* Field, FVector& Out)
 {
 	const TArray<TSharedPtr<FJsonValue>>* Values = nullptr;
@@ -963,7 +980,7 @@ FString AutoPatchImportedLight(ALightFixtureActor& Light, const FMajicLayoutLigh
 }
 
 template <typename T>
-void ExportActors(UWorld& World, const TCHAR* Type, const TCHAR* IdPrefix, TSet<FString>& UsedIds, TArray<FMajicLayoutItem>& OutItems, TArray<FString>& OutNotes,
+void ExportActors(UWorld& World, const TCHAR* Type, const TCHAR* IdPrefix, const TMap<FString, AActor*>& Owners, TSet<FString>& UsedIds, TArray<FMajicLayoutItem>& OutItems, TArray<FString>& OutNotes,
 	TFunctionRef<FObj(T&, const FObj& Stamped, TArray<FString>& Notes)> ReadParams, TFunctionRef<FVector(T&)> GetOrigin)
 {
 	for (TActorIterator<T> It(&World); It; ++It)
@@ -974,7 +991,7 @@ void ExportActors(UWorld& World, const TCHAR* Type, const TCHAR* IdPrefix, TSet<
 
 		FMajicLayoutItem Item;
 		Item.Type = Type;
-		Item.Id = (Stamp && !Stamp->ItemId.IsEmpty()) ? Stamp->ItemId : NewId(IdPrefix, UsedIds);
+		Item.Id = (Stamp && Owners.FindRef(Stamp->ItemId) == Actor) ? Stamp->ItemId : NewId(IdPrefix, UsedIds);
 		Item.Name = ActorName(Actor, Stamp ? Stamp->ItemName : Item.Id);
 		if (Item.Name.IsEmpty())
 		{
@@ -1115,11 +1132,11 @@ bool AMajicEventLayoutActor::ImportLayoutFile(const FString& FilePath, TArray<FS
 	}
 
 	TMap<FString, ATrussStructureActor*> Trusses;
-	for (TActorIterator<ATrussStructureActor> It(World); It; ++It)
+	for (const TPair<FString, AActor*>& Entry : FindIdOwners(*World))
 	{
-		if (const UMajicLayoutStampComponent* Stamp = FindStamp(*It); Stamp && !Stamp->ItemId.IsEmpty())
+		if (ATrussStructureActor* Truss = Cast<ATrussStructureActor>(Entry.Value))
 		{
-			Trusses.Add(Stamp->ItemId, *It);
+			Trusses.Add(Entry.Key, Truss);
 		}
 	}
 	TMap<FString, ALightFixtureActor*> ExistingLights;
@@ -1202,16 +1219,17 @@ bool AMajicEventLayoutActor::ExportLayoutFile(const FString& FilePath, TArray<FS
 
 	TArray<FMajicLayoutItem> Items;
 	TArray<FString> Notes;
-	ExportActors<AStageDeckActor>(*World, TypeStage, TEXT("stage"), UsedIds, Items, Notes,
+	const TMap<FString, AActor*> Owners = FindIdOwners(*World);
+	ExportActors<AStageDeckActor>(*World, TypeStage, TEXT("stage"), Owners, UsedIds, Items, Notes,
 		[](AStageDeckActor& Actor, const FObj& Stamped, TArray<FString>&) { return ReadStage(Actor, Stamped); },
 		[](AStageDeckActor& Actor) { return StageOrigin(Actor); });
-	ExportActors<ATrussStructureActor>(*World, TypeTruss, TEXT("truss"), UsedIds, Items, Notes,
+	ExportActors<ATrussStructureActor>(*World, TypeTruss, TEXT("truss"), Owners, UsedIds, Items, Notes,
 		[](ATrussStructureActor& Actor, const FObj& Stamped, TArray<FString>&) { return ReadTruss(Actor, Stamped); },
 		[](ATrussStructureActor& Actor) { return TrussOrigin(Actor); });
-	ExportActors<ADrapeRunActor>(*World, TypeDrape, TEXT("drape"), UsedIds, Items, Notes,
+	ExportActors<ADrapeRunActor>(*World, TypeDrape, TEXT("drape"), Owners, UsedIds, Items, Notes,
 		[](ADrapeRunActor& Actor, const FObj& Stamped, TArray<FString>&) { return ReadDrape(Actor, Stamped); },
 		[](ADrapeRunActor& Actor) { return DrapeOrigin(Actor); });
-	ExportActors<AMBPWallActor>(*World, TypeMbp, TEXT("mbp"), UsedIds, Items, Notes,
+	ExportActors<AMBPWallActor>(*World, TypeMbp, TEXT("mbp"), Owners, UsedIds, Items, Notes,
 		[](AMBPWallActor& Actor, const FObj& Stamped, TArray<FString>& ItemNotes) { return ReadMbp(Actor, Stamped, ItemNotes); },
 		[](AMBPWallActor& Actor) { return MbpOrigin(Actor); });
 

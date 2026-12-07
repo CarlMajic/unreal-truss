@@ -99,6 +99,34 @@ T* FirstActor(UWorld* World)
 	TActorIterator<T> It(World);
 	return It ? *It : nullptr;
 }
+
+// What Duplicate does in the editor: another actor carrying the same stamp.
+AStageDeckActor* CopyStage(UWorld* World, const TCHAR* Label)
+{
+	AStageDeckActor* Copy = World->SpawnActor<AStageDeckActor>();
+	UMajicLayoutStampComponent* Stamp = NewObject<UMajicLayoutStampComponent>(Copy);
+	Copy->AddInstanceComponent(Stamp);
+	Stamp->RegisterComponent();
+	Stamp->ItemId = TEXT("stage-1");
+	Stamp->ItemName = TEXT("Main Stage");
+	Copy->SetActorLabel(Label);
+	return Copy;
+}
+
+FString StampedId(const AActor* Actor)
+{
+	return Actor->FindComponentByClass<UMajicLayoutStampComponent>()->ItemId;
+}
+
+int32 StageCount(const FString& Path)
+{
+	FMajicLayoutDoc Doc;
+	FString Error;
+	MajicEventLayout::LoadFile(Path, Doc, Error);
+	int32 Count = 0;
+	for (const FMajicLayoutItem& Item : Doc.Items) { Count += Item.Type == TEXT("stage") ? 1 : 0; }
+	return Count;
+}
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMajicLayoutParseTest, "Majic.EventLayout.Parse", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -801,6 +829,65 @@ bool FMajicLayoutRememberedTest::RunTest(const FString& Parameters)
 		FirstActor<ATrussStructureActor>(World)->Destroy();
 		World->SpawnActor<AMajicEventLayoutActor>()->ExportLayoutFile(Path, Lines);
 		TestFalse(TEXT("a second layout actor knows the first one's items"), FileIds(Path).Contains(TEXT("truss-1")));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMajicLayoutCopiesTest, "Majic.EventLayout.Copies", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMajicLayoutCopiesTest::RunTest(const FString& Parameters)
+{
+	TArray<FString> Lines;
+	{
+		FScopedLayoutTestWorld TestWorld;
+		UWorld* World = TestWorld.World;
+		const FString Path = TestFile(TEXT("copies.json"), SampleLayout);
+		AMajicEventLayoutActor* Layout = World->SpawnActor<AMajicEventLayoutActor>();
+		Layout->ImportLayoutFile(Path, Lines);
+		AStageDeckActor* Original = FirstActor<AStageDeckActor>(World);
+		AStageDeckActor* Copy = CopyStage(World, TEXT("Main Stage2"));
+
+		Layout->ExportLayoutFile(Path, Lines);
+		TestEqual(TEXT("both stages written"), StageCount(Path), 2);
+		TestEqual(TEXT("original keeps its id"), StampedId(Original), FString(TEXT("stage-1")));
+		const FString CopyId = StampedId(Copy);
+		TestNotEqual(TEXT("copy gets a new id"), CopyId, FString(TEXT("stage-1")));
+
+		Layout->ExportLayoutFile(Path, Lines);
+		TestEqual(TEXT("still two stages"), StageCount(Path), 2);
+		TestEqual(TEXT("copy id is stable"), StampedId(Copy), CopyId);
+
+		Original->Destroy();
+		Layout->ExportLayoutFile(Path, Lines);
+		TestEqual(TEXT("one stage left"), StageCount(Path), 1);
+		TestTrue(TEXT("it is the copy"), FileIds(Path).Contains(CopyId));
+	}
+	{
+		// The actor still carrying the item's name keeps the id, even if it is not found first.
+		FScopedLayoutTestWorld TestWorld;
+		UWorld* World = TestWorld.World;
+		const FString Path = TestFile(TEXT("renamed.json"), SampleLayout);
+		AMajicEventLayoutActor* Layout = World->SpawnActor<AMajicEventLayoutActor>();
+		Layout->ImportLayoutFile(Path, Lines);
+		AStageDeckActor* First = FirstActor<AStageDeckActor>(World);
+		First->SetActorLabel(TEXT("Main Stage2"));
+		AStageDeckActor* Named = CopyStage(World, TEXT("Main Stage"));
+		Layout->ExportLayoutFile(Path, Lines);
+		TestEqual(TEXT("named actor keeps the id"), StampedId(Named), FString(TEXT("stage-1")));
+		TestNotEqual(TEXT("other actor gets a new id"), StampedId(First), FString(TEXT("stage-1")));
+	}
+	{
+		// The original was deleted before any export: the copy simply is the item.
+		FScopedLayoutTestWorld TestWorld;
+		UWorld* World = TestWorld.World;
+		const FString Path = TestFile(TEXT("orphan.json"), SampleLayout);
+		AMajicEventLayoutActor* Layout = World->SpawnActor<AMajicEventLayoutActor>();
+		Layout->ImportLayoutFile(Path, Lines);
+		AStageDeckActor* Original = FirstActor<AStageDeckActor>(World);
+		AStageDeckActor* Copy = CopyStage(World, TEXT("Main Stage2"));
+		Original->Destroy();
+		Layout->ExportLayoutFile(Path, Lines);
+		TestEqual(TEXT("written once"), StageCount(Path), 1);
+		TestEqual(TEXT("copy keeps the id"), StampedId(Copy), FString(TEXT("stage-1")));
 	}
 	return true;
 }
