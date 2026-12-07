@@ -50,7 +50,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Event Layout", meta = (FilePathFilter = "json"))
 	FString LayoutFile;
 
-	// Ids of the stages, trusses, drapes and MBP walls this level has had, so that export can tell
+	// Ids of the stages, trusses, drapes, MBP walls and video walls this level has had, so that export can tell
 	// a deleted item from one the level never built. Saved with the level.
 	UPROPERTY()
 	TArray<FString> KnownItemIds;
@@ -67,7 +67,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Event Layout")
 	bool ImportLayoutFile(const FString& FilePath, TArray<FString>& OutLines);
 
-	// Writes the level's stages, trusses, drapes and MBP walls into the file.
+	// Writes the level's stages, trusses, drapes, MBP walls and video walls into the file.
 	UFUNCTION(BlueprintCallable, Category = "Event Layout")
 	bool ExportLayoutFile(const FString& FilePath, TArray<FString>& OutLines);
 

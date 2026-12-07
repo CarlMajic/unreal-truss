@@ -7,9 +7,9 @@ Blender and Fusion use, format in `majic-layout-format/docs/FORMAT.md`).
 
 1. Place a **Majic Event Layout** actor (`AMajicEventLayoutActor`) in the level.
 2. In its Details panel press **Import Event Layout** and pick a file. Every stage, truss,
-   drape and MBP wall in the file is built in one go, each with its name, position and rotation.
+   drape, MBP wall and video wall in the file is built in one go, each with its name, position and rotation.
    Supported light mounts are built after truss.
-3. Press **Export Event Layout** to write the level's stages, trusses, drapes and MBP walls to a
+3. Press **Export Event Layout** to write the level's stages, trusses, drapes, MBP walls and video walls to a
    file. Item types Unreal does not build (and control drapes) already in that file are kept.
 
 Both are also callable from Blueprint or C++ as `ImportLayoutFile` / `ExportLayoutFile`.
@@ -80,6 +80,7 @@ does not write changes to imported lights back into those records.
 | Truss | T-top towers are built as plain towers. Rectangles take `length_bays`/`width_bays` (center support lines, 1 to 20 each); lights snap to any run, including the center runs (see free light mounting in the truss actor). |
 | Drape | Control drapes are skipped (and kept in the file); height is clamped to 6 to 18.33 ft. |
 | MBP | Custom panels have no web style and are left out on export. Rows other than 3 ft high are not supported by the importer. |
+| Video wall | InfiLED DB2.6 only. A ground wall always stands on the floor; a flown wall keeps its bottom height. |
 
 ## Tests
 

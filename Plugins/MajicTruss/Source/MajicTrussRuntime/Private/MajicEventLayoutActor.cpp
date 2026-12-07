@@ -1,6 +1,8 @@
 #include "MajicEventLayoutActor.h"
 
 #include "DrapeRunActor.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Engine/LevelStreaming.h"
@@ -23,6 +25,7 @@
 #include "Serialization/JsonWriter.h"
 #include "StageDeckActor.h"
 #include "TrussStructureActor.h"
+#include "VideoWallActor.h"
 
 #if WITH_EDITOR
 #include "DesktopPlatformModule.h"
@@ -40,6 +43,7 @@ const TCHAR* TypeStage = TEXT("stage");
 const TCHAR* TypeTruss = TEXT("truss");
 const TCHAR* TypeDrape = TEXT("drape");
 const TCHAR* TypeMbp = TEXT("mbp_wall");
+const TCHAR* TypeVideoWall = TEXT("video_wall");
 const TCHAR* TypeLightMount = TEXT("light_mount");
 const TCHAR* TypeFloorLight = TEXT("floor_light");
 
@@ -681,6 +685,115 @@ FObj ReadMbp(const AMBPWallActor& Actor, const FObj& Stamped, TArray<FString>& N
 
 // ---- Import / export of one kind of actor ------------------------------------------------
 
+// ---- Video wall ------------------------------------------------------------------------
+// Unlike the other actors, the video wall's meshes face local +Y (the towers stand toward -Y),
+// so the file's rotation is turned 180 degrees for it.
+
+constexpr double VideoWallTurnDeg = 180.0;
+
+// Where the panels really are, in the actor's space, whatever its placement settings say.
+FBox VideoWallPanelBounds(const AVideoWallActor& Actor)
+{
+	FBox Box(ForceInit);
+	TInlineComponentArray<UInstancedStaticMeshComponent*> Components(&Actor);
+	for (const UInstancedStaticMeshComponent* Component : Components)
+	{
+		if (!Component->GetName().StartsWith(TEXT("VideoWall_Panel_")) || !Component->GetStaticMesh())
+		{
+			continue;
+		}
+		for (int32 Index = 0; Index < Component->GetInstanceCount(); ++Index)
+		{
+			FTransform Instance;
+			Component->GetInstanceTransform(Index, Instance);
+			Box += Component->GetStaticMesh()->GetBoundingBox().TransformBy(Instance);
+		}
+	}
+	return Box;
+}
+
+// The panels' left edge as the audience sees it, at their front face.
+FVector VideoWallOrigin(AVideoWallActor& Actor)
+{
+	const FBox Panels = VideoWallPanelBounds(Actor);
+	return Panels.IsValid ? FVector(Panels.Min.X, Panels.Max.Y, 0.0) : FVector::ZeroVector;
+}
+
+bool ApplyVideoWall(AVideoWallActor& Actor, const FObj& Params, TArray<FString>& Notes, FString& OutError)
+{
+	const FString Vendor = Str(Params, TEXT("vendor"), TEXT("InfiLED"));
+	const FString Model = Str(Params, TEXT("model"), TEXT("DB2.6"));
+	if (Vendor != TEXT("InfiLED") || Model != TEXT("DB2.6"))
+	{
+		OutError = FString::Printf(TEXT("only InfiLED DB2.6 panels can be built, not %s %s"), *Vendor, *Model);
+		return false;
+	}
+	const int32 Columns = FMath::RoundToInt(Num(Params, TEXT("columns"), 0.0));
+	const int32 Rows = FMath::RoundToInt(Num(Params, TEXT("rows"), 0.0));
+	if (Columns < 1 || Columns > 100 || Rows < 1 || Rows > 100)
+	{
+		OutError = TEXT("columns and rows must be 1 to 100");
+		return false;
+	}
+
+	Actor.Columns = Columns;
+	Actor.Rows = Rows;
+	Actor.SupportMode = Str(Params, TEXT("support_mode"), TEXT("ground")) == TEXT("flown")
+		? EVideoWallSupportMode::Flown : EVideoWallSupportMode::GroundStacked;
+	Actor.SupportSpacing = Str(Params, TEXT("support_spacing"), TEXT("1.0")) == TEXT("1.5")
+		? EVideoWallSupportSpacing::OnePointFiveMeters : EVideoWallSupportSpacing::OneMeter;
+	Actor.bBuildHTubes = Flag(Params, TEXT("include_h_tubes"), true);
+	Actor.bAddRightEdgeTower = Flag(Params, TEXT("add_right_edge_tower"), false);
+	Actor.RebuildVideoWall();
+
+	if (!VideoWallPanelBounds(Actor).IsValid)
+	{
+		OutError = TEXT("the InfiLED panel meshes could not be loaded");
+		return false;
+	}
+	return true;
+}
+
+// The actor's height that puts the lowest panel at the file's height. Ground walls stand on the floor.
+double VideoWallActorZ(const AVideoWallActor& Actor, const FObj& Params)
+{
+	return Actor.SupportMode == EVideoWallSupportMode::Flown
+		? Num(Params, TEXT("bottom_height_ft"), 0.0) * CmPerFoot - VideoWallPanelBounds(Actor).Min.Z
+		: 0.0;
+}
+
+FObj ReadVideoWall(const AVideoWallActor& Actor, const FObj& Stamped, TArray<FString>& Notes)
+{
+	const bool bFlown = Actor.SupportMode == EVideoWallSupportMode::Flown;
+	const FObj Params = MakeShared<FJsonObject>();
+	CopyFields(Stamped, Params);
+	Params->SetStringField(TEXT("vendor"), TEXT("InfiLED"));
+	Params->SetStringField(TEXT("model"), TEXT("DB2.6"));
+	Params->SetNumberField(TEXT("columns"), Actor.Columns);
+	Params->SetNumberField(TEXT("rows"), Actor.Rows);
+	Params->SetStringField(TEXT("support_mode"), bFlown ? TEXT("flown") : TEXT("ground"));
+	Params->SetStringField(TEXT("support_spacing"), Actor.SupportSpacing == EVideoWallSupportSpacing::OnePointFiveMeters ? TEXT("1.5") : TEXT("1.0"));
+	Params->SetBoolField(TEXT("include_h_tubes"), Actor.bBuildHTubes);
+	Params->SetBoolField(TEXT("add_right_edge_tower"), Actor.bAddRightEdgeTower);
+
+	double BottomFt = 0.0;
+	if (bFlown)
+	{
+		BottomFt = Round4((Actor.GetActorLocation().Z + VideoWallPanelBounds(Actor).Min.Z) / CmPerFoot);
+		if (BottomFt < 0.0)
+		{
+			Notes.Add(TEXT("the flown wall is below the floor; exported at floor height."));
+			BottomFt = 0.0;
+		}
+	}
+	else if (!FMath::IsNearlyZero(Actor.GetActorLocation().Z, 0.5))
+	{
+		Notes.Add(TEXT("a ground wall can not be raised in the file; exported on the floor."));
+	}
+	Params->SetNumberField(TEXT("bottom_height_ft"), BottomFt);
+	return Params;
+}
+
 template <typename T>
 T* SpawnActorAtOrigin(UWorld& World)
 {
@@ -705,7 +818,7 @@ void RememberItems(UWorld& World, AMajicEventLayoutActor& Layout)
 {
 	for (TActorIterator<AActor> It(&World); It; ++It)
 	{
-		if (!It->IsA<AStageDeckActor>() && !It->IsA<ATrussStructureActor>() && !It->IsA<ADrapeRunActor>() && !It->IsA<AMBPWallActor>())
+		if (!It->IsA<AStageDeckActor>() && !It->IsA<ATrussStructureActor>() && !It->IsA<ADrapeRunActor>() && !It->IsA<AMBPWallActor>() && !It->IsA<AVideoWallActor>())
 		{
 			continue;
 		}
@@ -750,7 +863,8 @@ bool MayHaveUnseenActors(UWorld& World)
 	if (UWorldPartition* Partition = World.GetWorldPartition())
 	{
 		for (const TSubclassOf<AActor> Class : { TSubclassOf<AActor>(AStageDeckActor::StaticClass()), TSubclassOf<AActor>(ATrussStructureActor::StaticClass()),
-			TSubclassOf<AActor>(ADrapeRunActor::StaticClass()), TSubclassOf<AActor>(AMBPWallActor::StaticClass()) })
+			TSubclassOf<AActor>(ADrapeRunActor::StaticClass()), TSubclassOf<AActor>(AMBPWallActor::StaticClass()),
+			TSubclassOf<AActor>(AVideoWallActor::StaticClass()) })
 		{
 			FWorldPartitionHelpers::ForEachActorDescInstance(Partition, Class, [&bUnseen](const FWorldPartitionActorDescInstance* Actor)
 			{
@@ -1030,7 +1144,7 @@ FString AutoPatchImportedLight(ALightFixtureActor& Light, const FMajicLayoutLigh
 
 template <typename T>
 void ExportActors(UWorld& World, const TCHAR* Type, const TCHAR* IdPrefix, const TMap<FString, AActor*>& Owners, TSet<FString>& UsedIds, TArray<FMajicLayoutItem>& OutItems, TArray<FString>& OutNotes,
-	TFunctionRef<FObj(T&, const FObj& Stamped, TArray<FString>& Notes)> ReadParams, TFunctionRef<FVector(T&)> GetOrigin)
+	TFunctionRef<FObj(T&, const FObj& Stamped, TArray<FString>& Notes)> ReadParams, TFunctionRef<FVector(T&)> GetOrigin, double TurnDeg = 0.0)
 {
 	for (TActorIterator<T> It(&World); It; ++It)
 	{
@@ -1055,6 +1169,7 @@ void ExportActors(UWorld& World, const TCHAR* Type, const TCHAR* IdPrefix, const
 		}
 
 		MajicEventLayout::ReadOriginFromTransform(Actor->GetActorTransform(), GetOrigin(*Actor), Item.XFt, Item.YFt, Item.RotationDeg);
+		Item.RotationDeg = FRotator::NormalizeAxis(Item.RotationDeg - TurnDeg);
 		StampActor(Actor, Item.Id, Item.Name, Item.Params);
 		OutItems.Add(MoveTemp(Item));
 	}
@@ -1114,7 +1229,8 @@ bool AMajicEventLayoutActor::ImportLayoutFile(const FString& FilePath, TArray<FS
 		const bool bTruss = Item.Type == TypeTruss;
 		const bool bDrape = Item.Type == TypeDrape;
 		const bool bMbp = Item.Type == TypeMbp;
-		if (!bStage && !bTruss && !bDrape && !bMbp)
+		const bool bVideoWall = Item.Type == TypeVideoWall;
+		if (!bStage && !bTruss && !bDrape && !bMbp && !bVideoWall)
 		{
 			continue; // another program's item type: kept in the file, nothing to build
 		}
@@ -1151,6 +1267,13 @@ bool AMajicEventLayoutActor::ImportLayoutFile(const FString& FilePath, TArray<FS
 			bOk = Drape && ApplyDrape(*Drape, Item.Params, Notes, ItemError);
 			if (bOk) { Origin = DrapeOrigin(*Drape); }
 		}
+		else if (bVideoWall)
+		{
+			AVideoWallActor* Wall = SpawnActorAtOrigin<AVideoWallActor>(*World);
+			Actor = Wall;
+			bOk = Wall && ApplyVideoWall(*Wall, Item.Params, Notes, ItemError);
+			if (bOk) { Origin = VideoWallOrigin(*Wall); }
+		}
 		else
 		{
 			AMBPWallActor* Wall = SpawnActorAtOrigin<AMBPWallActor>(*World);
@@ -1170,7 +1293,13 @@ bool AMajicEventLayoutActor::ImportLayoutFile(const FString& FilePath, TArray<FS
 			continue;
 		}
 
-		Actor->SetActorTransform(MajicEventLayout::ActorTransformForOrigin(Item.XFt, Item.YFt, Item.RotationDeg, Origin));
+		Actor->SetActorTransform(MajicEventLayout::ActorTransformForOrigin(Item.XFt, Item.YFt, Item.RotationDeg + (bVideoWall ? VideoWallTurnDeg : 0.0), Origin));
+		if (bVideoWall)
+		{
+			FVector Location = Actor->GetActorLocation();
+			Location.Z = VideoWallActorZ(*CastChecked<AVideoWallActor>(Actor), Item.Params);
+			Actor->SetActorLocation(Location);
+		}
 		SetActorName(Actor, Item.Name);
 		StampActor(Actor, Item.Id, Item.Name, Item.Params);
 		for (const FString& Note : Notes)
@@ -1281,8 +1410,11 @@ bool AMajicEventLayoutActor::ExportLayoutFile(const FString& FilePath, TArray<FS
 	ExportActors<AMBPWallActor>(*World, TypeMbp, TEXT("mbp"), Owners, UsedIds, Items, Notes,
 		[](AMBPWallActor& Actor, const FObj& Stamped, TArray<FString>& ItemNotes) { return ReadMbp(Actor, Stamped, ItemNotes); },
 		[](AMBPWallActor& Actor) { return MbpOrigin(Actor); });
+	ExportActors<AVideoWallActor>(*World, TypeVideoWall, TEXT("video_wall"), Owners, UsedIds, Items, Notes,
+		[](AVideoWallActor& Actor, const FObj& Stamped, TArray<FString>& ItemNotes) { return ReadVideoWall(Actor, Stamped, ItemNotes); },
+		[](AVideoWallActor& Actor) { return VideoWallOrigin(Actor); }, VideoWallTurnDeg);
 
-	const TSet<FString> Replaced = { TypeStage, TypeTruss, TypeDrape, TypeMbp };
+	const TSet<FString> Replaced = { TypeStage, TypeTruss, TypeDrape, TypeMbp, TypeVideoWall };
 	TSet<FString> Remembered;
 	const bool bUnseen = MayHaveUnseenActors(*World);
 	for (TActorIterator<AMajicEventLayoutActor> It(World); It && !bUnseen; ++It)

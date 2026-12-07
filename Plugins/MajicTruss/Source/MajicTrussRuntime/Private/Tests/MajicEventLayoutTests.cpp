@@ -1032,4 +1032,129 @@ bool FMajicVideoWallHTubesTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMajicLayoutVideoWallTest, "Majic.EventLayout.VideoWall", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMajicLayoutVideoWallTest::RunTest(const FString& Parameters)
+{
+	const TCHAR* Layout4 = TEXT(R"JSON({ "format": "majic-event-layout", "version": 1, "event": { "name": "Walls" }, "items": [
+		{ "id": "vw-g", "type": "video_wall", "name": "Ground", "position": { "x_ft": 10, "y_ft": 20, "rotation_deg": 90 },
+		  "params": { "columns": 4, "rows": 2, "support_spacing": "1.5", "include_h_tubes": false, "add_right_edge_tower": true, "extra": 5 } },
+		{ "id": "vw-f", "type": "video_wall", "name": "Flown", "position": { "x_ft": 2, "y_ft": 30, "rotation_deg": 0 },
+		  "params": { "columns": 5, "rows": 2, "support_mode": "flown", "bottom_height_ft": 8 } },
+		{ "id": "vw-bad", "type": "video_wall", "name": "Other", "position": { "x_ft": 0, "y_ft": 0, "rotation_deg": 0 },
+		  "params": { "columns": 2, "rows": 2, "model": "DB3.9" } },
+		{ "id": "lights-1", "type": "lighting_rig", "name": "Unknown", "position": { "x_ft": 1, "y_ft": 2, "rotation_deg": 3 }, "params": { "anything": 7 } } ] })JSON");
+
+	FScopedLayoutTestWorld TestWorld;
+	UWorld* World = TestWorld.World;
+	const FString InPath = TestFile(TEXT("walls.json"), Layout4);
+	const FString OutPath = TestFile(TEXT("walls-out.json"), Layout4);
+	AMajicEventLayoutActor* Layout = World->SpawnActor<AMajicEventLayoutActor>();
+	TArray<FString> Lines;
+	TestTrue(TEXT("import succeeds"), Layout->ImportLayoutFile(InPath, Lines));
+	TestTrue(TEXT("other model reported"), FString::Join(Lines, TEXT("\n")).Contains(TEXT("DB3.9")));
+
+	auto Walls = [World]()
+	{
+		TMap<FString, AVideoWallActor*> Found;
+		for (TActorIterator<AVideoWallActor> It(World); It; ++It) { Found.Add(StampedId(*It), *It); }
+		return Found;
+	};
+	auto PanelBox = [](AVideoWallActor* Wall)
+	{
+		FBox Box(ForceInit);
+		TInlineComponentArray<UInstancedStaticMeshComponent*> Components(Wall);
+		for (UInstancedStaticMeshComponent* Component : Components)
+		{
+			if (!Component->GetName().StartsWith(TEXT("VideoWall_Panel_"))) { continue; }
+			for (int32 Index = 0; Index < Component->GetInstanceCount(); ++Index)
+			{
+				FTransform Instance;
+				Component->GetInstanceTransform(Index, Instance);
+				Box += Component->GetStaticMesh()->GetBoundingBox().TransformBy(Instance * Wall->GetActorTransform());
+			}
+		}
+		return Box;
+	};
+
+	AVideoWallActor* Ground = Walls().FindRef(TEXT("vw-g"));
+	AVideoWallActor* Flown = Walls().FindRef(TEXT("vw-f"));
+	if (!TestEqual(TEXT("two walls built"), Walls().Num(), 2) || !Ground || !Flown) { return false; }
+	TestEqual(TEXT("columns"), Ground->Columns, 4);
+	TestEqual(TEXT("rows"), Ground->Rows, 2);
+	TestTrue(TEXT("ground"), Ground->SupportMode == EVideoWallSupportMode::GroundStacked);
+	TestTrue(TEXT("spacing"), Ground->SupportSpacing == EVideoWallSupportSpacing::OnePointFiveMeters);
+	TestFalse(TEXT("h-tubes off"), Ground->bBuildHTubes);
+	TestTrue(TEXT("edge tower"), Ground->bAddRightEdgeTower);
+	TestTrue(TEXT("flown"), Flown->SupportMode == EVideoWallSupportMode::Flown);
+
+	// Rotation 0: front faces the audience (world +Y), left edge at x. Rotation 90: front faces world +X.
+	const FBox FlownBox = PanelBox(Flown);
+	TestEqual(TEXT("flown left edge"), FlownBox.Min.X, 2 * 30.48, 0.5);
+	TestEqual(TEXT("flown front face"), FlownBox.Max.Y, -30 * 30.48, 0.5);
+	TestEqual(TEXT("flown bottom"), FlownBox.Min.Z, 8 * 30.48, 0.5);
+	const FBox GroundBox = PanelBox(Ground);
+	TestEqual(TEXT("turned front face"), GroundBox.Max.X, 10 * 30.48, 0.5);
+	TestEqual(TEXT("turned left edge"), GroundBox.Max.Y, -20 * 30.48, 0.5);
+	TestEqual(TEXT("ground on floor"), Ground->GetActorLocation().Z, 0.0, 0.01);
+
+	Lines.Reset();
+	Layout->ImportLayoutFile(InPath, Lines);
+	TestEqual(TEXT("second import adds nothing"), Walls().Num(), 2);
+
+	auto Item = [](const FString& Path, const TCHAR* Id)
+	{
+		FMajicLayoutDoc Doc;
+		FString Error;
+		MajicEventLayout::LoadFile(Path, Doc, Error);
+		for (const FMajicLayoutItem& Found : Doc.Items) { if (Found.Id == Id) { return Found; } }
+		return FMajicLayoutItem();
+	};
+	auto CheckPlace = [this, &Item, &OutPath](const TCHAR* Id, double X, double Y, double Rotation)
+	{
+		const FMajicLayoutItem Out = Item(OutPath, Id);
+		TestEqual(TEXT("x"), Out.XFt, X, 0.001);
+		TestEqual(TEXT("y"), Out.YFt, Y, 0.001);
+		TestEqual(TEXT("rotation"), Out.RotationDeg, Rotation, 0.001);
+	};
+
+	Lines.Reset();
+	TestTrue(TEXT("export succeeds"), Layout->ExportLayoutFile(OutPath, Lines));
+	CheckPlace(TEXT("vw-g"), 10, 20, 90);
+	CheckPlace(TEXT("vw-f"), 2, 30, 0);
+	const FMajicLayoutItem OutGround = Item(OutPath, TEXT("vw-g"));
+	TestEqual(TEXT("type"), OutGround.Type, FString(TEXT("video_wall")));
+	TestEqual(TEXT("columns out"), OutGround.Params->GetIntegerField(TEXT("columns")), 4);
+	TestEqual(TEXT("mode out"), OutGround.Params->GetStringField(TEXT("support_mode")), FString(TEXT("ground")));
+	TestEqual(TEXT("spacing out"), OutGround.Params->GetStringField(TEXT("support_spacing")), FString(TEXT("1.5")));
+	TestFalse(TEXT("h-tubes out"), OutGround.Params->GetBoolField(TEXT("include_h_tubes")));
+	TestEqual(TEXT("unused param kept"), OutGround.Params->GetIntegerField(TEXT("extra")), 5);
+	TestEqual(TEXT("height out"), Item(OutPath, TEXT("vw-f")).Params->GetNumberField(TEXT("bottom_height_ft")), 8.0, 0.001);
+	TestTrue(TEXT("other model kept"), FileIds(OutPath).Contains(TEXT("vw-bad")));
+	TestTrue(TEXT("unknown kept"), FileIds(OutPath).Contains(TEXT("lights-1")));
+
+	// Centring the actor moves the panels; the file must follow the panels, not the actor.
+	Flown->bCenterOnActor = true;
+	Flown->RebuildVideoWall();
+	const FBox Centred = PanelBox(Flown);
+	Ground->AddActorWorldOffset(FVector(0, 0, 40));
+	Lines.Reset();
+	Layout->ExportLayoutFile(OutPath, Lines);
+	TestEqual(TEXT("corner follows panels"), Item(OutPath, TEXT("vw-f")).XFt, Centred.Min.X / 30.48, 0.001);
+	TestEqual(TEXT("height follows panels"), Item(OutPath, TEXT("vw-f")).Params->GetNumberField(TEXT("bottom_height_ft")), Centred.Min.Z / 30.48, 0.001);
+	TestEqual(TEXT("lifted ground wall exports on the floor"), Item(OutPath, TEXT("vw-g")).Params->GetNumberField(TEXT("bottom_height_ft")), 0.0);
+	TestTrue(TEXT("and says so"), FString::Join(Lines, TEXT("\n")).Contains(TEXT("vw-g")));
+
+	Flown->Destroy();
+	Lines.Reset();
+	Layout->ExportLayoutFile(OutPath, Lines);
+	TestFalse(TEXT("deleted wall leaves the file"), FileIds(OutPath).Contains(TEXT("vw-f")));
+
+	FScopedLayoutTestWorld Empty;
+	const FString KeptPath = TestFile(TEXT("walls-kept.json"), Layout4);
+	Lines.Reset();
+	Empty.World->SpawnActor<AMajicEventLayoutActor>()->ExportLayoutFile(KeptPath, Lines);
+	TestEqual(TEXT("a level that never held walls removes none"), FileIds(KeptPath).Num(), 4);
+	return true;
+}
+
 #endif
