@@ -247,10 +247,17 @@ void AVideoWallActor::BuildHTubeRuns(const TArray<float>& TowerPositionsX, float
 		return;
 	}
 
-	const FVector AssemblyOffset = GetHTubeAssemblyOffsetCm();
-	const FVector InnerPartsOffset = GetHTubeInnerPartsOffsetCm();
 	for (int32 TowerIndex = 0; TowerIndex < TowerPositionsX.Num() - 1; ++TowerIndex)
 	{
+		// A tube only fits a 1000 or 1500 mm gap; the right-edge tower can leave a shorter one.
+		const float SpanCm = TowerPositionsX[TowerIndex + 1] - TowerPositionsX[TowerIndex];
+		const bool bLong = FMath::IsNearlyEqual(SpanCm, 150.0f, 0.1f);
+		if (!bLong && !FMath::IsNearlyEqual(SpanCm, 100.0f, 0.1f))
+		{
+			continue;
+		}
+		const FVector AssemblyOffset = bLong ? HTubeAssemblyOffset1500mmCm : HTubeAssemblyOffset1000mmCm;
+		const FVector InnerPartsOffset = bLong ? HTubeInnerPartsRelativeOffset1500mmCm : HTubeInnerPartsRelativeOffset1000mmCm;
 		const float MidX = (TowerPositionsX[TowerIndex] + TowerPositionsX[TowerIndex + 1]) * 0.5f;
 		for (int32 LevelIndex = 0; LevelIndex < CurrentStackerLevels; ++LevelIndex)
 		{
@@ -286,16 +293,6 @@ TArray<float> AVideoWallActor::GetTowerPositions(float WallLeftX, float WallRigh
 float AVideoWallActor::GetSupportSpacingCm() const
 {
 	return SupportSpacing == EVideoWallSupportSpacing::OnePointFiveMeters ? 150.0f : 100.0f;
-}
-
-FVector AVideoWallActor::GetHTubeAssemblyOffsetCm() const
-{
-	return SupportSpacing == EVideoWallSupportSpacing::OnePointFiveMeters ? HTubeAssemblyOffset1500mmCm : HTubeAssemblyOffset1000mmCm;
-}
-
-FVector AVideoWallActor::GetHTubeInnerPartsOffsetCm() const
-{
-	return SupportSpacing == EVideoWallSupportSpacing::OnePointFiveMeters ? HTubeInnerPartsRelativeOffset1500mmCm : HTubeInnerPartsRelativeOffset1000mmCm;
 }
 
 void AVideoWallActor::AddAssemblyInstancesFromFolder(

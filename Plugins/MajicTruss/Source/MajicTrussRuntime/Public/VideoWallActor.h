@@ -218,8 +218,6 @@ private:
 	void BuildHTubeRuns(const TArray<float>& TowerPositionsX, float WallBottomZ);
 	TArray<float> GetTowerPositions(float WallLeftX, float WallRightX) const;
 	float GetSupportSpacingCm() const;
-	FVector GetHTubeAssemblyOffsetCm() const;
-	FVector GetHTubeInnerPartsOffsetCm() const;
 	void AddAssemblyInstancesFromFolder(
 		const FString& MeshFolderPath,
 		const FVector& Location,

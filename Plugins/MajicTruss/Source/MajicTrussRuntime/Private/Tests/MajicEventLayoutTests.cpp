@@ -26,6 +26,7 @@
 #include "Misc/Paths.h"
 #include "StageDeckActor.h"
 #include "TrussStructureActor.h"
+#include "VideoWallActor.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -981,6 +982,52 @@ bool FMajicLayoutTrussHeightTest::RunTest(const FString& Parameters)
 		FirstActor<ATrussStructureActor>(World)->AddActorWorldOffset(FVector(0.0, 0.0, 5.0 * 30.48));
 		Layout->ExportLayoutFile(Path, Lines);
 		TestEqual(TEXT("tower height unchanged"), Height(Path, TEXT("tower")), 8.0, 0.001);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMajicVideoWallHTubesTest, "Majic.VideoWall.HTubes", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMajicVideoWallHTubesTest::RunTest(const FString& Parameters)
+{
+	FScopedLayoutTestWorld TestWorld;
+	AVideoWallActor* Wall = TestWorld.World->SpawnActor<AVideoWallActor>();
+	Wall->Columns = 4;
+	Wall->Rows = 2;
+	Wall->SupportSpacing = EVideoWallSupportSpacing::OnePointFiveMeters;
+	Wall->bAddRightEdgeTower = true;
+
+	// X of every instance in one bucket's first mesh.
+	auto TubeXs = [Wall](const TCHAR* Prefix)
+	{
+		TArray<double> Xs;
+		TInlineComponentArray<UInstancedStaticMeshComponent*> Components(Wall);
+		for (UInstancedStaticMeshComponent* Component : Components)
+		{
+			if (!Component->GetName().StartsWith(Prefix)) { continue; }
+			for (int32 Index = 0; Index < Component->GetInstanceCount(); ++Index)
+			{
+				FTransform Instance;
+				Component->GetInstanceTransform(Index, Instance);
+				Xs.Add(Instance.GetLocation().X);
+			}
+			break;
+		}
+		return Xs;
+	};
+
+	Wall->RebuildVideoWall();
+	TestEqual(TEXT("500 mm gap gets no H-tube"), TubeXs(TEXT("VideoWall_HTubeOuter_")).Num(), 1);
+
+	Wall->Columns = 5;
+	Wall->RebuildVideoWall();
+	const TArray<double> Outer = TubeXs(TEXT("VideoWall_HTubeOuter_"));
+	const TArray<double> Inner = TubeXs(TEXT("VideoWall_HTubeInner_"));
+	if (TestEqual(TEXT("one tube per gap"), Outer.Num(), 2) && TestEqual(TEXT("inner parts per gap"), Inner.Num(), 2))
+	{
+		TestEqual(TEXT("1500 outer"), Outer[0], 0.0, 0.1);
+		TestEqual(TEXT("1500 inner extended"), Inner[0], 50.0, 0.1);
+		TestEqual(TEXT("1000 outer"), Outer[1], 150.0, 0.1);
+		TestEqual(TEXT("1000 inner closed"), Inner[1], 150.0, 0.1);
 	}
 	return true;
 }
