@@ -186,6 +186,11 @@ bool SaveFile(const FString& FilePath, const FMajicLayoutDoc& Doc, FString& OutE
 {
 	// Write beside the file and then swap, so that a failed write leaves the old layout alone.
 	const FString TempPath = FilePath + TEXT(".tmp");
+	if (!IFileManager::Get().FileExists(*FilePath) && IFileManager::Get().FileExists(*TempPath))
+	{
+		OutError = FString::Printf(TEXT("%s is missing, but %s holds a layout from a failed save. Rename or delete that file first."), *FilePath, *TempPath);
+		return false;
+	}
 	if (FPlatformFileManager::Get().GetPlatformFile().IsReadOnly(*FilePath)
 		|| !FFileHelper::SaveStringToFile(Serialize(Doc), *TempPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
 	{

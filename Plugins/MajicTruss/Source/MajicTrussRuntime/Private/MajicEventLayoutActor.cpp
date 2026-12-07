@@ -3,6 +3,10 @@
 #include "DrapeRunActor.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "Engine/LevelStreaming.h"
+#include "WorldPartition/WorldPartition.h"
+#include "WorldPartition/WorldPartitionActorDescInstance.h"
+#include "WorldPartition/WorldPartitionHelpers.h"
 #include "Game/DMXComponent.h"
 #include "Library/DMXEntityFixturePatch.h"
 #include "Library/DMXLibrary.h"
@@ -731,6 +735,49 @@ TMap<FString, AActor*> FindIdOwners(UWorld& World)
 	return Owners;
 }
 
+// True if part of the level is not loaded or shown, so a missing item may not have been deleted.
+bool MayHaveUnseenActors(UWorld& World)
+{
+	for (const ULevelStreaming* Level : World.GetStreamingLevels())
+	{
+		if (Level && !Level->IsLevelVisible())
+		{
+			return true;
+		}
+	}
+	bool bUnseen = false;
+#if WITH_EDITOR
+	if (UWorldPartition* Partition = World.GetWorldPartition())
+	{
+		for (const TSubclassOf<AActor> Class : { TSubclassOf<AActor>(AStageDeckActor::StaticClass()), TSubclassOf<AActor>(ATrussStructureActor::StaticClass()),
+			TSubclassOf<AActor>(ADrapeRunActor::StaticClass()), TSubclassOf<AActor>(AMBPWallActor::StaticClass()) })
+		{
+			FWorldPartitionHelpers::ForEachActorDescInstance(Partition, Class, [&bUnseen](const FWorldPartitionActorDescInstance* Actor)
+			{
+				bUnseen |= !Actor->IsLoaded();
+				return !bUnseen;
+			});
+		}
+	}
+#endif
+	return bUnseen;
+}
+
+// An id for an actor that needs one. It comes from the actor itself, so that exporting again after
+// an undo gives the same id instead of adding the item a second time.
+FString IdForActor(const AActor& Actor, const TCHAR* Prefix, const TMap<FString, AActor*>& Owners, TSet<FString>& Used)
+{
+#if WITH_EDITOR
+	const FString Id = FString::Printf(TEXT("%s-%s"), Prefix, *Actor.GetActorGuid().ToString(EGuidFormats::Digits).Left(8).ToLower());
+	if (Actor.GetActorGuid().IsValid() && !Owners.Contains(Id))
+	{
+		Used.Add(Id);
+		return Id;
+	}
+#endif
+	return NewId(Prefix, Used);
+}
+
 bool ReadLightVector(const FObj& Params, const TCHAR* Field, FVector& Out)
 {
 	const TArray<TSharedPtr<FJsonValue>>* Values = nullptr;
@@ -993,7 +1040,7 @@ void ExportActors(UWorld& World, const TCHAR* Type, const TCHAR* IdPrefix, const
 
 		FMajicLayoutItem Item;
 		Item.Type = Type;
-		Item.Id = (Stamp && Owners.FindRef(Stamp->ItemId) == Actor) ? Stamp->ItemId : NewId(IdPrefix, UsedIds);
+		Item.Id = (Stamp && Owners.FindRef(Stamp->ItemId) == Actor) ? Stamp->ItemId : IdForActor(*Actor, IdPrefix, Owners, UsedIds);
 		Item.Name = ActorName(Actor, Stamp ? Stamp->ItemName : Item.Id);
 		if (Item.Name.IsEmpty())
 		{
@@ -1237,9 +1284,14 @@ bool AMajicEventLayoutActor::ExportLayoutFile(const FString& FilePath, TArray<FS
 
 	const TSet<FString> Replaced = { TypeStage, TypeTruss, TypeDrape, TypeMbp };
 	TSet<FString> Remembered;
-	for (TActorIterator<AMajicEventLayoutActor> It(World); It; ++It)
+	const bool bUnseen = MayHaveUnseenActors(*World);
+	for (TActorIterator<AMajicEventLayoutActor> It(World); It && !bUnseen; ++It)
 	{
 		Remembered.Append(It->KnownItemIds);
+	}
+	if (bUnseen)
+	{
+		Notes.Add(TEXT("Part of the level is not loaded or shown, so nothing was removed from the file."));
 	}
 	const FMajicMergeCounts Counts = MajicEventLayout::MergeItems(Doc, Items, Replaced, Remembered, [](const FMajicLayoutItem& Existing)
 	{

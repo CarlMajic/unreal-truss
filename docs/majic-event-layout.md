@@ -21,7 +21,7 @@ rails, panels) are read live on export.
 
 Export removes an item from the file only when this level has had it and you have since deleted
 it. The list of items the level has had is saved on the Event Layout actor, so **save the level**
-after importing or exporting. A duplicated actor gets its own id on export. For straight runs and
+after importing or exporting. If part of the level is not loaded or shown, nothing is removed. A duplicated actor gets its own id on export. For straight runs and
 rectangles, the exported height is the height setting plus how far the actor was moved off the
 floor, and a file with no height builds on the floor.
 

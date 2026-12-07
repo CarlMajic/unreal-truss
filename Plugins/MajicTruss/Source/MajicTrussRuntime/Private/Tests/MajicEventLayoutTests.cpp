@@ -7,6 +7,7 @@
 #include "Components/SpotLightComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Engine.h"
+#include "Engine/LevelStreamingDynamic.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Game/DMXComponent.h"
@@ -781,6 +782,14 @@ bool FMajicLayoutSaveTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("normal save succeeds"), MajicEventLayout::SaveFile(Path, Doc, Error));
 	TestTrue(TEXT("saved file loads"), MajicEventLayout::LoadFile(Path, Again, Error));
 	TestFalse(TEXT("no temporary file left"), Files.FileExists(*(Path + TEXT(".tmp"))));
+
+	// An earlier failed swap left the only copy in the temporary file: do not write over it.
+	Files.Delete(*Path);
+	FFileHelper::SaveStringToFile(TEXT("only copy"), *(Path + TEXT(".tmp")));
+	TestFalse(TEXT("refuses to overwrite a rescued copy"), MajicEventLayout::SaveFile(Path, Doc, Error));
+	FFileHelper::LoadFileToString(Text, *(Path + TEXT(".tmp")));
+	TestEqual(TEXT("rescued copy untouched"), Text, FString(TEXT("only copy")));
+	Files.Delete(*(Path + TEXT(".tmp")));
 	return true;
 }
 
@@ -830,6 +839,22 @@ bool FMajicLayoutRememberedTest::RunTest(const FString& Parameters)
 		World->SpawnActor<AMajicEventLayoutActor>()->ExportLayoutFile(Path, Lines);
 		TestFalse(TEXT("a second layout actor knows the first one's items"), FileIds(Path).Contains(TEXT("truss-1")));
 	}
+	{
+		// With part of the level not loaded, a missing item may only be unloaded.
+		FScopedLayoutTestWorld TestWorld;
+		UWorld* World = TestWorld.World;
+		const FString Path = TestFile(TEXT("unloaded.json"), SampleLayout);
+		AMajicEventLayoutActor* Layout = World->SpawnActor<AMajicEventLayoutActor>();
+		Layout->ImportLayoutFile(Path, Lines);
+		FirstActor<AStageDeckActor>(World)->Destroy();
+		ULevelStreamingDynamic* Sublevel = NewObject<ULevelStreamingDynamic>(World);
+		World->AddStreamingLevel(Sublevel);
+		Lines.Reset();
+		Layout->ExportLayoutFile(Path, Lines);
+		TestTrue(TEXT("nothing removed while a sublevel is hidden"), FileIds(Path).Contains(TEXT("stage-1")));
+		TestTrue(TEXT("says why"), Lines.ContainsByPredicate([](const FString& Line) { return Line.Contains(TEXT("not loaded")); }));
+		World->RemoveStreamingLevel(Sublevel);
+	}
 	return true;
 }
 
@@ -855,6 +880,14 @@ bool FMajicLayoutCopiesTest::RunTest(const FString& Parameters)
 		Layout->ExportLayoutFile(Path, Lines);
 		TestEqual(TEXT("still two stages"), StageCount(Path), 2);
 		TestEqual(TEXT("copy id is stable"), StampedId(Copy), CopyId);
+
+		// Undoing an export puts the copy's old stamp and the old list back.
+		Copy->FindComponentByClass<UMajicLayoutStampComponent>()->ItemId = TEXT("stage-1");
+		Copy->FindComponentByClass<UMajicLayoutStampComponent>()->ItemName = TEXT("Main Stage");
+		Layout->KnownItemIds.Remove(CopyId);
+		Layout->ExportLayoutFile(Path, Lines);
+		TestEqual(TEXT("export after undo adds no third stage"), StageCount(Path), 2);
+		TestEqual(TEXT("export after undo gives the same id"), StampedId(Copy), CopyId);
 
 		Original->Destroy();
 		Layout->ExportLayoutFile(Path, Lines);
