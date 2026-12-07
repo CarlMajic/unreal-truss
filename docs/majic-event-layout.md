@@ -19,6 +19,12 @@ Importing again skips items whose id is already in the level. Every built actor 
 same ids back and keeps fields Unreal cannot show. Changes you make to an actor (size, heights,
 rails, panels) are read live on export.
 
+Export removes an item from the file only when this level has had it and you have since deleted
+it. The list of items the level has had is saved on the Event Layout actor, so **save the level**
+after importing or exporting. A duplicated actor gets its own id on export. For straight runs and
+rectangles, the exported height is the height setting plus how far the actor was moved off the
+floor, and a file with no height builds on the floor.
+
 ## Placement
 
 The file's floor is x to house right, y away from the audience. The Unreal actors are authored

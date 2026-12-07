@@ -428,14 +428,14 @@ bool ApplyTruss(ATrussStructureActor& Actor, const FObj& Params, TArray<FString>
 	{
 		Definition.BuildMode = ETrussBuildMode::StraightRun;
 		Definition.LengthFt = Num(Params, TEXT("length_ft"), Definition.LengthFt);
-		Definition.StraightRunHeightFt = Num(Params, TEXT("height_ft"), Definition.StraightRunHeightFt);
+		Definition.StraightRunHeightFt = Num(Params, TEXT("height_ft"), 0.0); // no height: on the floor
 	}
 	else if (Shape == TEXT("rectangle"))
 	{
 		Definition.BuildMode = ETrussBuildMode::Rectangle;
 		Definition.RectangleLengthFt = Num(Params, TEXT("length_ft"), Definition.RectangleLengthFt);
 		Definition.RectangleWidthFt = Num(Params, TEXT("width_ft"), Definition.RectangleWidthFt);
-		Definition.RectangleHeightFt = Num(Params, TEXT("height_ft"), Definition.RectangleHeightFt);
+		Definition.RectangleHeightFt = Num(Params, TEXT("height_ft"), 0.0);
 		Definition.RectangleLengthBays = FMath::Clamp(FMath::RoundToInt(Num(Params, TEXT("length_bays"), 1.0)), 1, 20);
 		Definition.RectangleWidthBays = FMath::Clamp(FMath::RoundToInt(Num(Params, TEXT("width_bays"), 1.0)), 1, 20);
 	}
@@ -485,18 +485,20 @@ FObj ReadTruss(const ATrussStructureActor& Actor, const FObj& Stamped)
 	CopyFields(Stamped, Out);
 
 	const FTrussBuildDefinition Definition = Actor.GetBuildDefinition();
+	// A hanging truss's height is where it sits: the height setting plus how far the actor was moved.
+	const double LiftFt = Actor.GetActorLocation().Z / 30.48;
 	switch (Definition.BuildMode)
 	{
 	case ETrussBuildMode::StraightRun:
 		Out->SetStringField(TEXT("shape"), TEXT("straight_run"));
 		Out->SetNumberField(TEXT("length_ft"), Round4(Definition.LengthFt));
-		Out->SetNumberField(TEXT("height_ft"), Round4(Definition.StraightRunHeightFt));
+		Out->SetNumberField(TEXT("height_ft"), Round4(FMath::Max(0.0, Definition.StraightRunHeightFt + LiftFt)));
 		break;
 	case ETrussBuildMode::Rectangle:
 		Out->SetStringField(TEXT("shape"), TEXT("rectangle"));
 		Out->SetNumberField(TEXT("length_ft"), Round4(Definition.RectangleLengthFt));
 		Out->SetNumberField(TEXT("width_ft"), Round4(Definition.RectangleWidthFt));
-		Out->SetNumberField(TEXT("height_ft"), Round4(Definition.RectangleHeightFt));
+		Out->SetNumberField(TEXT("height_ft"), Round4(FMath::Max(0.0, Definition.RectangleHeightFt + LiftFt)));
 		Out->SetNumberField(TEXT("length_bays"), Definition.RectangleLengthBays);
 		Out->SetNumberField(TEXT("width_bays"), Definition.RectangleWidthBays);
 		break;

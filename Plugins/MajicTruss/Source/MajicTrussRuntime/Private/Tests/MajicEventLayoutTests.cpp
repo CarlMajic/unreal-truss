@@ -892,4 +892,64 @@ bool FMajicLayoutCopiesTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMajicLayoutTrussHeightTest, "Majic.EventLayout.TrussHeight", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMajicLayoutTrussHeightTest::RunTest(const FString& Parameters)
+{
+	TArray<FString> Lines;
+	auto Height = [](const FString& Path, const TCHAR* Id)
+	{
+		FMajicLayoutDoc Doc;
+		FString Error;
+		MajicEventLayout::LoadFile(Path, Doc, Error);
+		double Value = -1.0;
+		for (const FMajicLayoutItem& Item : Doc.Items) { if (Item.Id == Id) { Item.Params->TryGetNumberField(TEXT("height_ft"), Value); } }
+		return Value;
+	};
+	{
+		FScopedLayoutTestWorld TestWorld;
+		UWorld* World = TestWorld.World;
+		const FString Path = TestFile(TEXT("floor.json"), TEXT(R"JSON({ "format": "majic-event-layout", "version": 1, "items": [
+			{ "id": "run", "type": "truss", "params": { "shape": "straight_run", "length_ft": 20 } },
+			{ "id": "rect", "type": "truss", "params": { "shape": "rectangle", "length_ft": 20, "width_ft": 16 } } ] })JSON"));
+		World->SpawnActor<AMajicEventLayoutActor>()->ImportLayoutFile(Path, Lines);
+		int32 Count = 0;
+		for (TActorIterator<ATrussStructureActor> It(World); It; ++It, ++Count)
+		{
+			const FTrussBuildDefinition Definition = It->GetBuildDefinition();
+			TestEqual(TEXT("floor truss height"),
+				Definition.BuildMode == ETrussBuildMode::StraightRun ? Definition.StraightRunHeightFt : Definition.RectangleHeightFt, 0.0f);
+		}
+		TestEqual(TEXT("both built"), Count, 2);
+	}
+	{
+		FScopedLayoutTestWorld TestWorld;
+		UWorld* World = TestWorld.World;
+		const FString Path = TestFile(TEXT("moved.json"), TEXT(R"JSON({ "format": "majic-event-layout", "version": 1, "items": [
+			{ "id": "run", "type": "truss", "params": { "shape": "straight_run", "length_ft": 20, "height_ft": 10 } } ] })JSON"));
+		AMajicEventLayoutActor* Layout = World->SpawnActor<AMajicEventLayoutActor>();
+		Layout->ImportLayoutFile(Path, Lines);
+		ATrussStructureActor* Truss = FirstActor<ATrussStructureActor>(World);
+		Truss->AddActorWorldOffset(FVector(0.0, 0.0, 5.0 * 30.48));
+		Layout->ExportLayoutFile(Path, Lines);
+		TestEqual(TEXT("raised truss"), Height(Path, TEXT("run")), 15.0, 0.001);
+		Layout->ExportLayoutFile(Path, Lines);
+		TestEqual(TEXT("raised truss, exported again"), Height(Path, TEXT("run")), 15.0, 0.001);
+		Truss->AddActorWorldOffset(FVector(0.0, 0.0, -25.0 * 30.48));
+		Layout->ExportLayoutFile(Path, Lines);
+		TestEqual(TEXT("below the floor"), Height(Path, TEXT("run")), 0.0, 0.001);
+	}
+	{
+		FScopedLayoutTestWorld TestWorld;
+		UWorld* World = TestWorld.World;
+		const FString Path = TestFile(TEXT("tower.json"), TEXT(R"JSON({ "format": "majic-event-layout", "version": 1, "items": [
+			{ "id": "tower", "type": "truss", "params": { "shape": "tower", "height_ft": 8 } } ] })JSON"));
+		AMajicEventLayoutActor* Layout = World->SpawnActor<AMajicEventLayoutActor>();
+		Layout->ImportLayoutFile(Path, Lines);
+		FirstActor<ATrussStructureActor>(World)->AddActorWorldOffset(FVector(0.0, 0.0, 5.0 * 30.48));
+		Layout->ExportLayoutFile(Path, Lines);
+		TestEqual(TEXT("tower height unchanged"), Height(Path, TEXT("tower")), 8.0, 0.001);
+	}
+	return true;
+}
+
 #endif
