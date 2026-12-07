@@ -33,6 +33,13 @@ struct MAJICTRUSSRUNTIME_API FMajicLayoutDoc
 	TSharedPtr<FJsonObject> Root;
 };
 
+struct FMajicMergeCounts
+{
+	int32 Written = 0;
+	int32 Kept = 0;
+	int32 Removed = 0;
+};
+
 namespace MajicEventLayout
 {
 	MAJICTRUSSRUNTIME_API bool Parse(const FString& JsonText, FMajicLayoutDoc& OutDoc, FString& OutError);
@@ -40,12 +47,14 @@ namespace MajicEventLayout
 	MAJICTRUSSRUNTIME_API bool LoadFile(const FString& FilePath, FMajicLayoutDoc& OutDoc, FString& OutError);
 	MAJICTRUSSRUNTIME_API bool SaveFile(const FString& FilePath, const FMajicLayoutDoc& Doc, FString& OutError);
 
-	// Replace every item whose type is in ReplaceTypes with NewItems, keeping all other items.
-	// Existing items of a replaced type for which KeepExisting returns true are kept too.
-	MAJICTRUSSRUNTIME_API void MergeItems(
+	// Put NewItems into the file. An existing item is dropped only if its type is in ReplaceTypes and
+	// it is either replaced by a new item with its id, or its id is in Remembered (the level had it
+	// and no longer does). Items for which KeepExisting returns true are always kept.
+	MAJICTRUSSRUNTIME_API FMajicMergeCounts MergeItems(
 		FMajicLayoutDoc& Doc,
 		const TArray<FMajicLayoutItem>& NewItems,
 		const TSet<FString>& ReplaceTypes,
+		const TSet<FString>& Remembered,
 		TFunction<bool(const FMajicLayoutItem&)> KeepExisting = nullptr);
 
 	// ---- Placement -------------------------------------------------------------------

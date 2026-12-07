@@ -694,6 +694,24 @@ void CollectStampedIds(UWorld& World, TSet<FString>& OutIds)
 	}
 }
 
+// Adds the ids now in the level to the layout actor's list, marking the level changed if it grows.
+void RememberItems(UWorld& World, AMajicEventLayoutActor& Layout)
+{
+	for (TActorIterator<AActor> It(&World); It; ++It)
+	{
+		if (!It->IsA<AStageDeckActor>() && !It->IsA<ATrussStructureActor>() && !It->IsA<ADrapeRunActor>() && !It->IsA<AMBPWallActor>())
+		{
+			continue;
+		}
+		const UMajicLayoutStampComponent* Stamp = FindStamp(*It);
+		if (Stamp && !Stamp->ItemId.IsEmpty() && !Layout.KnownItemIds.Contains(Stamp->ItemId))
+		{
+			Layout.Modify();
+			Layout.KnownItemIds.Add(Stamp->ItemId);
+		}
+	}
+}
+
 bool ReadLightVector(const FObj& Params, const TCHAR* Field, FVector& Out)
 {
 	const TArray<TSharedPtr<FJsonValue>>* Values = nullptr;
@@ -1143,6 +1161,8 @@ bool AMajicEventLayoutActor::ImportLayoutFile(const FString& FilePath, TArray<FS
 		if (ExistingLight) { ++Updated; } else { ++Built; }
 	}
 
+	RememberItems(*World, *this);
+
 	OutLines.Insert(FString::Printf(TEXT("Imported %d item(s)%s%s."), Built,
 		Updated > 0 ? *FString::Printf(TEXT(", updated %d light(s)"), Updated) : TEXT(""),
 		Skipped > 0 ? *FString::Printf(TEXT(", %d failed"), Skipped) : TEXT("")), 0);
@@ -1196,7 +1216,12 @@ bool AMajicEventLayoutActor::ExportLayoutFile(const FString& FilePath, TArray<FS
 		[](AMBPWallActor& Actor) { return MbpOrigin(Actor); });
 
 	const TSet<FString> Replaced = { TypeStage, TypeTruss, TypeDrape, TypeMbp };
-	MajicEventLayout::MergeItems(Doc, Items, Replaced, [](const FMajicLayoutItem& Existing)
+	TSet<FString> Remembered;
+	for (TActorIterator<AMajicEventLayoutActor> It(World); It; ++It)
+	{
+		Remembered.Append(It->KnownItemIds);
+	}
+	const FMajicMergeCounts Counts = MajicEventLayout::MergeItems(Doc, Items, Replaced, Remembered, [](const FMajicLayoutItem& Existing)
 	{
 		// Control drapes are only built by Blender; Unreal can not hold them, so the file keeps them.
 		return Existing.Type == TypeDrape && Str(Existing.Params, TEXT("kind"), TEXT("regular")) != TEXT("regular");
@@ -1208,7 +1233,8 @@ bool AMajicEventLayoutActor::ExportLayoutFile(const FString& FilePath, TArray<FS
 		return false;
 	}
 
-	OutLines.Add(FString::Printf(TEXT("Exported %d item(s) to %s."), Items.Num(), *FilePath));
+	RememberItems(*World, *this);
+	OutLines.Add(FString::Printf(TEXT("Exported to %s: %d written, %d kept, %d removed."), *FilePath, Counts.Written, Counts.Kept, Counts.Removed));
 	OutLines.Append(Notes);
 	LayoutFile = FPaths::ConvertRelativePathToFull(FilePath);
 	return true;

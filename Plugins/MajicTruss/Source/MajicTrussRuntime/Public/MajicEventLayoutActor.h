@@ -50,6 +50,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Event Layout", meta = (FilePathFilter = "json"))
 	FString LayoutFile;
 
+	// Ids of the stages, trusses, drapes and MBP walls this level has had, so that export can tell
+	// a deleted item from one the level never built. Saved with the level.
+	UPROPERTY()
+	TArray<FString> KnownItemIds;
+
 	// Keys are the fixture keys used by Fusion/Blender. Use the hardware key
 	// for an optional clamp-only Blueprint, e.g. half-cheese-burger.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Event Layout|Lighting")

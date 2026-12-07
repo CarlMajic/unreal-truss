@@ -201,20 +201,36 @@ bool SaveFile(const FString& FilePath, const FMajicLayoutDoc& Doc, FString& OutE
 	return true;
 }
 
-void MergeItems(
+FMajicMergeCounts MergeItems(
 	FMajicLayoutDoc& Doc,
 	const TArray<FMajicLayoutItem>& NewItems,
 	const TSet<FString>& ReplaceTypes,
+	const TSet<FString>& Remembered,
 	TFunction<bool(const FMajicLayoutItem&)> KeepExisting)
 {
+	TSet<FString> NewIds;
+	for (const FMajicLayoutItem& Item : NewItems)
+	{
+		NewIds.Add(Item.Id);
+	}
+
+	FMajicMergeCounts Counts;
 	TArray<FMajicLayoutItem> Result;
 	for (const FMajicLayoutItem& Existing : Doc.Items)
 	{
-		if (!ReplaceTypes.Contains(Existing.Type) || (KeepExisting && KeepExisting(Existing)))
+		const bool bOurs = ReplaceTypes.Contains(Existing.Type) && !(KeepExisting && KeepExisting(Existing));
+		if (bOurs && NewIds.Contains(Existing.Id))
 		{
-			Result.Add(Existing);
+			continue;
 		}
+		if (bOurs && Remembered.Contains(Existing.Id))
+		{
+			++Counts.Removed;
+			continue;
+		}
+		Result.Add(Existing);
 	}
+	Counts.Kept = Result.Num();
 	for (const FMajicLayoutItem& Item : NewItems)
 	{
 		// An id the file still holds (for example a kept control drape) is not written twice.
@@ -224,7 +240,9 @@ void MergeItems(
 			Result.Add(Item);
 		}
 	}
+	Counts.Written = Result.Num() - Counts.Kept;
 	Doc.Items = MoveTemp(Result);
+	return Counts;
 }
 
 FTransform ActorTransformForOrigin(double XFt, double YFt, double RotationDeg, const FVector& LocalCorner)

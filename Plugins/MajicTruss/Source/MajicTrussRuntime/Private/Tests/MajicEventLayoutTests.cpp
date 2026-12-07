@@ -75,6 +75,30 @@ const TCHAR* SampleLayout = TEXT(R"JSON({
     { "id": "lights-1", "type": "lighting_rig", "name": "Unknown", "position": { "x_ft": 1, "y_ft": 2, "rotation_deg": 3 }, "params": { "anything": 7 } }
   ]
 })JSON");
+
+FString TestFile(const TCHAR* Name, const TCHAR* Text)
+{
+	const FString Path = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("MajicLayoutTest"), Name);
+	FFileHelper::SaveStringToFile(Text, *Path);
+	return Path;
+}
+
+TArray<FString> FileIds(const FString& Path)
+{
+	FMajicLayoutDoc Doc;
+	FString Error;
+	MajicEventLayout::LoadFile(Path, Doc, Error);
+	TArray<FString> Ids;
+	for (const FMajicLayoutItem& Item : Doc.Items) { Ids.Add(Item.Id); }
+	return Ids;
+}
+
+template <typename T>
+T* FirstActor(UWorld* World)
+{
+	TActorIterator<T> It(World);
+	return It ? *It : nullptr;
+}
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMajicLayoutParseTest, "Majic.EventLayout.Parse", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -109,12 +133,16 @@ bool FMajicLayoutMergeTest::RunTest(const FString& Parameters)
 	NewStage.Type = TEXT("stage");
 	NewStage.Params = MakeShared<FJsonObject>();
 	const TSet<FString> Replaced = { TEXT("stage"), TEXT("drape") };
-	MajicEventLayout::MergeItems(Doc, { NewStage }, Replaced, [](const FMajicLayoutItem& Item) { return Item.Id == TEXT("drape-ctl"); });
+	const FMajicMergeCounts Counts = MajicEventLayout::MergeItems(Doc, { NewStage }, Replaced, { TEXT("stage-1") },
+		[](const FMajicLayoutItem& Item) { return Item.Id == TEXT("drape-ctl"); });
+	TestEqual(TEXT("written"), Counts.Written, 1);
+	TestEqual(TEXT("removed"), Counts.Removed, 1);
+	TestEqual(TEXT("kept"), Counts.Kept, 5);
 
 	TArray<FString> Ids;
 	for (const FMajicLayoutItem& Item : Doc.Items) { Ids.Add(Item.Id); }
-	TestFalse(TEXT("old stage replaced"), Ids.Contains(TEXT("stage-1")));
-	TestFalse(TEXT("old regular drape replaced"), Ids.Contains(TEXT("drape-1")));
+	TestFalse(TEXT("deleted stage removed"), Ids.Contains(TEXT("stage-1")));
+	TestTrue(TEXT("drape the level never had is kept"), Ids.Contains(TEXT("drape-1")));
 	TestTrue(TEXT("control drape kept"), Ids.Contains(TEXT("drape-ctl")));
 	TestTrue(TEXT("new stage added"), Ids.Contains(TEXT("stage-new")));
 	TestTrue(TEXT("truss kept"), Ids.Contains(TEXT("truss-1")));
@@ -725,6 +753,55 @@ bool FMajicLayoutSaveTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("normal save succeeds"), MajicEventLayout::SaveFile(Path, Doc, Error));
 	TestTrue(TEXT("saved file loads"), MajicEventLayout::LoadFile(Path, Again, Error));
 	TestFalse(TEXT("no temporary file left"), Files.FileExists(*(Path + TEXT(".tmp"))));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMajicLayoutRememberedTest, "Majic.EventLayout.Remembered", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMajicLayoutRememberedTest::RunTest(const FString& Parameters)
+{
+	TArray<FString> Lines;
+	{
+		// A level that never had the items (or was imported before the list existed) removes nothing.
+		FScopedLayoutTestWorld TestWorld;
+		const FString Path = TestFile(TEXT("empty.json"), SampleLayout);
+		TestWorld.World->SpawnActor<AMajicEventLayoutActor>()->ExportLayoutFile(Path, Lines);
+		TestEqual(TEXT("empty level keeps everything"), FileIds(Path).Num(), 6);
+	}
+	{
+		FScopedLayoutTestWorld TestWorld;
+		UWorld* World = TestWorld.World;
+		const FString Path = TestFile(TEXT("remember.json"), SampleLayout);
+		AMajicEventLayoutActor* Layout = World->SpawnActor<AMajicEventLayoutActor>();
+		Layout->ImportLayoutFile(Path, Lines);
+		FirstActor<AStageDeckActor>(World)->Destroy();
+		Lines.Reset();
+		Layout->ExportLayoutFile(Path, Lines);
+		TestFalse(TEXT("deleted stage removed"), FileIds(Path).Contains(TEXT("stage-1")));
+		TestTrue(TEXT("message counts the removal"), Lines.Num() > 0 && Lines[0].Contains(TEXT("1 removed")));
+
+		FString Text;
+		FFileHelper::LoadFileToString(Text, *Path);
+		FMajicLayoutDoc Doc;
+		FString Error;
+		MajicEventLayout::Parse(Text, Doc, Error);
+		FMajicLayoutItem Extra;
+		Extra.Id = TEXT("stage-extra");
+		Extra.Type = TEXT("stage");
+		Extra.Params = MakeShared<FJsonObject>();
+		Doc.Items.Add(Extra);
+		MajicEventLayout::SaveFile(Path, Doc, Error);
+		Layout->ExportLayoutFile(Path, Lines);
+		TestTrue(TEXT("item added by someone else kept"), FileIds(Path).Contains(TEXT("stage-extra")));
+	}
+	{
+		FScopedLayoutTestWorld TestWorld;
+		UWorld* World = TestWorld.World;
+		const FString Path = TestFile(TEXT("two.json"), SampleLayout);
+		World->SpawnActor<AMajicEventLayoutActor>()->ImportLayoutFile(Path, Lines);
+		FirstActor<ATrussStructureActor>(World)->Destroy();
+		World->SpawnActor<AMajicEventLayoutActor>()->ExportLayoutFile(Path, Lines);
+		TestFalse(TEXT("a second layout actor knows the first one's items"), FileIds(Path).Contains(TEXT("truss-1")));
+	}
 	return true;
 }
 
