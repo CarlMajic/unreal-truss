@@ -555,6 +555,20 @@ bool FMajicLayoutLightMountTest::RunTest(const FString& Parameters)
 		}
 	}
 	TestEqual(TEXT("no duplicate after reimport"), FixtureCount, 1);
+	// A light imported afresh (another level) takes back the patch the library already holds for its id.
+	if (Attached)
+	{
+		Attached->Destroy();
+		Lines.Reset();
+		TestTrue(TEXT("fresh import succeeds"), Layout->ImportLayoutFile(Path, Lines));
+		Attached = nullptr;
+		for (TActorIterator<ALightFixtureActor> It(World); It; ++It)
+		{
+			const UMajicLayoutStampComponent* Stamp = It->FindComponentByClass<UMajicLayoutStampComponent>();
+			if (Stamp && Stamp->ItemId == TEXT("mount-ue-test-1")) { Attached = *It; }
+		}
+		TestTrue(TEXT("fresh light reuses its patch"), Attached && Attached->DMX->GetFixturePatch() == AuraPatch);
+	}
 	if (Attached) { Attached->Destroy(); }
 	if (Independent) { Independent->Destroy(); }
 	if (FloorLight) { FloorLight->Destroy(); }

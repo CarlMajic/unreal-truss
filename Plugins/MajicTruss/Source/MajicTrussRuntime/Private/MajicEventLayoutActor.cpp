@@ -1093,6 +1093,21 @@ FString AutoPatchImportedLight(ALightFixtureActor& Light, const FMajicLayoutLigh
 	TArray<int32> Universes = Library->GetAllLocalUniversesIDsInPorts().Array();
 	Universes.Sort();
 	const auto Patches = Library->GetEntitiesTypeCast<UDMXEntityFixturePatch>();
+	const FString PatchName = FString::Printf(TEXT("%s [%s]"), *FixtureType->GetDisplayName(), *Item.Id);
+	// Reuse this item's patch from an earlier import. Unreal suffixes repeated names, so the last match is newest.
+	for (int32 Index = Patches.Num() - 1; Index >= 0; --Index)
+	{
+		UDMXEntityFixturePatch* Patch = Patches[Index];
+		if (Patch->GetDisplayName().StartsWith(PatchName) && Patch->GetFixtureType() == FixtureType
+			&& Patch->GetActiveModeIndex() == ModeIndex)
+		{
+			Light.DMX->Modify();
+			Light.DMX->SetFixturePatch(Patch);
+			Light.RefreshDMXBinding();
+			return FString::Printf(TEXT("reused patch at %d.%d (%d channels, %s)"),
+				Patch->GetUniverseID(), Patch->GetStartingChannel(), Span, *Asset.DMXMode);
+		}
+	}
 	for (const int32 Universe : Universes)
 	{
 		TBitArray<> Occupied(false, ChannelsPerUniverse);
@@ -1126,8 +1141,7 @@ FString AutoPatchImportedLight(ALightFixtureActor& Light, const FMajicLayoutLigh
 			Params.DefaultTransform = Light.GetActorTransform();
 #endif
 			Library->Modify();
-			UDMXEntityFixturePatch* Patch = UDMXEntityFixturePatch::CreateFixturePatchInLibrary(Params,
-				FString::Printf(TEXT("%s [%s]"), *FixtureType->GetDisplayName(), *Item.Id));
+			UDMXEntityFixturePatch* Patch = UDMXEntityFixturePatch::CreateFixturePatchInLibrary(Params, PatchName);
 			if (!Patch)
 			{
 				return TEXT("unpatched: Unreal could not create the fixture patch");
@@ -1191,8 +1205,14 @@ AMajicEventLayoutActor::AMajicEventLayoutActor()
 		FSoftObjectPath(TEXT("/Game/Majic_Gear/Lighting/BP_OutpostRanger.BP_OutpostRanger_C")));
 	LayoutLightAssets.FindOrAdd(TEXT("skybox")).FixtureClass = TSoftClassPtr<AActor>(
 		FSoftObjectPath(TEXT("/Game/Majic_Gear/Lighting/BP_Skybox.BP_Skybox_C")));
+	LayoutLightAssets.FindOrAdd(TEXT("shape-shifter")).FixtureClass = TSoftClassPtr<AActor>(
+		FSoftObjectPath(TEXT("/Game/Majic_Gear/Lighting/BP_MovingMatrix.BP_MovingMatrix_C")));
+	LayoutLightAssets[TEXT("shape-shifter")].DMXFixtureType = TEXT("Shapeshifter C1");
+	LayoutLightAssets[TEXT("shape-shifter")].DMXMode = TEXT("Mode 1");
 	LayoutLightAssets[TEXT("aura")].DMXFixtureType = TEXT("MAC Aura XB");
 	LayoutLightAssets[TEXT("aura")].DMXMode = TEXT("Standard");
+	LayoutLightAssets[TEXT("axiom")].DMXFixtureType = TEXT("MAC Axiom Hybrid");
+	LayoutLightAssets[TEXT("axiom")].DMXMode = TEXT("Basic");
 	LayoutLightAssets[TEXT("lustr")].DMXFixtureType = TEXT("S4 Series 3 Lustr X8 36Deg");
 	LayoutLightAssets[TEXT("lustr")].DMXMode = TEXT("Direct");
 	LayoutLightAssets[TEXT("outpost-ranger")].DMXFixtureType = TEXT("Outpost Ranger");

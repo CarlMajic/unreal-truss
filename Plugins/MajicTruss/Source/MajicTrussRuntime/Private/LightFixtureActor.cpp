@@ -8,6 +8,7 @@
 #include "DMXAttribute.h"
 #include "DMXFixtureActor.h"
 #include "DMXFixtureActorBase.h"
+#include "DMXFixtureActorMatrix.h"
 #include "DMXTypes.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture2D.h"
@@ -15,6 +16,7 @@
 #include "EngineUtils.h"
 #include "Game/DMXComponent.h"
 #include "Library/DMXEntityFixturePatch.h"
+#include "ShapeshifterSegments.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 
@@ -183,7 +185,31 @@ void ALightFixtureActor::RefreshDMXBinding()
 		ChildDMXComponent->SetReceiveDMXFromPatch(FixturePatch != nullptr);
 	}
 
+	// Matrix fixtures set themselves up in their construction script, before the patch is assigned above.
+	if (ADMXFixtureActorMatrix* Matrix = Cast<ADMXFixtureActorMatrix>(GetSpawnedFixtureActor()); Matrix && FixturePatch)
+	{
+		Matrix->InitializeMatrixFixture();
+	}
+
 	BindFixturePatch(FixturePatch);
+
+	// Binding the same patch again pushes nothing, so rebuild the sections' look from the patch here.
+	if (const AActor* Fixture = GetSpawnedFixtureActor())
+	{
+		if (UShapeshifterSegmentsComponent* Segments = Fixture->FindComponentByClass<UShapeshifterSegmentsComponent>())
+		{
+			Segments->ResetSections();
+			FDMXNormalizedAttributeValueMap CurrentValues;
+			if (FixturePatch)
+			{
+				FixturePatch->GetNormalizedAttributeValues(CurrentValues);
+			}
+			if (CurrentValues.Map.Num() > 0)
+			{
+				Segments->ApplyDMX(FixturePatch, CurrentValues);
+			}
+		}
+	}
 }
 
 AActor* ALightFixtureActor::GetSpawnedFixtureActor() const
@@ -271,6 +297,14 @@ void ALightFixtureActor::PushDMXValuesToSpawnedFixture(const FDMXNormalizedAttri
 		DMXFixtureActor->PushNormalizedValuesPerAttribute(ValuePerAttribute);
 	}
 
+	if (const AActor* Fixture = GetSpawnedFixtureActor())
+	{
+		if (UShapeshifterSegmentsComponent* Segments = Fixture->FindComponentByClass<UShapeshifterSegmentsComponent>())
+		{
+			Segments->ApplyDMX(BoundFixturePatch, ValuePerAttribute);
+		}
+	}
+
 	static const FDMXAttributeName DimmerAttribute(TEXT("Dimmer"));
 	if (const float* DimmerValue = ValuePerAttribute.Map.Find(DimmerAttribute))
 	{
@@ -321,7 +355,7 @@ void ALightFixtureActor::ApplyLightRenderingSettings()
 	{
 		if (LightComponent)
 		{
-			LightComponent->SetCastShadows(bCastShadows);
+			LightComponent->SetCastShadows(bCastShadows && !LightComponent->ComponentHasTag(TEXT("MajicNoShadows")));
 		}
 	}
 }

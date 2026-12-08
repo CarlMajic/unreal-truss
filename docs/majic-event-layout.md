@@ -58,10 +58,12 @@ unmapped entries and continues. Tune the fit with the placement controls on an
 imported light, then put the same adjustments in its mapping for future imports.
 
 The same mappings select the Unreal DMX fixture type and mode. Aura Standard,
-Lustr Direct and the existing Outpost Ranger 9 Channel Mode have defaults.
+Axiom Basic, Lustr Direct and the existing Outpost Ranger 9 Channel Mode have defaults.
 Each new mapped light gets its own patch in the first contiguous block that fits
 its mode within the configured local universes of **Layout DMX Library**.
-For Axiom and Skybox, configure a matching fixture type and mode in the library
+If the library already holds a patch for that light's layout ID, fixture type and
+mode (for example from an import into another level), the import reuses it.
+For Skybox, configure a matching fixture type and mode in the library
 to enable automatic patching. Missing profiles or available space are reported
 with the import results. Save the level and DMX library to keep the assignments.
 
@@ -69,6 +71,24 @@ Reimporting the same ID updates the actor's pose and preserves any patch already
 assigned to it, including a manual assignment. Give a replacement model a new
 ID. Both kinds of light records remain in the JSON on Unreal export. The export
 does not write changes to imported lights back into those records.
+
+### Shapeshifter sections
+
+`BP_MovingMatrix` drives its seven sections from the Shapeshifter C1 79 channel mode.
+Channel 11 is the master dimmer, 10 the shutter (closed below 24, strobe to 229, open from 230),
+9 the random strobe and 8 the color function. The center uses 26-31 (red, green, blue, function,
+dimmer). Outer section n starts at 32 + 8(n-1): pan, tilt, red, green, blue, function, dimmer.
+Outer sections move 18 degrees each way. Strobe and color cycle speeds are estimates; turn on
+Realtime in the viewport to see them.
+
+Channel 17 (PositionEffect) moves the outer sections: 8-69 flower, 70-131 wave, 132-193 circle,
+194-255 swirl. Channel 18 sets the speed (stopped below 4). While an effect is on it replaces the
+section pan and tilt faders. These patterns are our own; a real light runs its factory macros for
+the same values.
+
+Not modelled: channel 5 (on the real light it must be 128-187 for sections to move on their own),
+channels 6-7, the effect crossfade (19), the other preset macros (14-16, 20-22) and the indigo
+highlighter.
 
 ## What does not carry over
 
