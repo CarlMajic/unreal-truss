@@ -344,6 +344,7 @@ bool UShapeshifterSegmentsComponent::CreateParts()
 		Light->SetOuterConeAngle(BeamAngle * 0.5f);
 		Light->SetInnerConeAngle(InnerBeamAngle * 0.5f);
 		Light->SetAttenuationRadius(SectionDistanceMax);
+		Light->SetIntensityUnits(ELightUnits::Candelas);
 		Part.Light = Light;
 
 		// The visible cone in the air, drawn the way the engine's DMX fixtures draw theirs.

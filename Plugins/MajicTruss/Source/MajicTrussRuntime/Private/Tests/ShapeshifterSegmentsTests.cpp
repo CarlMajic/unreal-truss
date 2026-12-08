@@ -307,6 +307,7 @@ bool FShapeshifterApplyTest::RunTest(const FString& Parameters)
 		const bool bSecond = Light->GetAttachParent() == Pivots[2];
 		// 2000 into a 17 degree beam, shared by seven sections.
 		TestEqual(TEXT("intensity"), Light->Intensity, bSecond ? 4140.0f : 0.0f, 10.0f);
+		TestTrue(TEXT("same units as the engine fixtures"), Light->IntensityUnits == ELightUnits::Candelas);
 		TestEqual(TEXT("inner cone"), Light->InnerConeAngle, 5.0f);
 		if (bSecond)
 		{
