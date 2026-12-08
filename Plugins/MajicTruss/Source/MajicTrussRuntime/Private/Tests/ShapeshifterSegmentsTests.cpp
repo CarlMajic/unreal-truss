@@ -3,6 +3,8 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Components/ChildActorComponent.h"
+#include "DMXFixtureActor.h"
+#include "Game/DMXComponent.h"
 #include "Components/SpotLightComponent.h"
 #include "LightFixtureActor.h"
 #include "Components/StaticMeshComponent.h"
@@ -186,6 +188,38 @@ bool FShapeshifterBlueprintTest::RunTest(const FString& Parameters)
 		{
 			TestTrue(TEXT("rerun leaves section shadows on"), bool(Spot->CastShadows));
 		}
+	}
+
+	GEngine->DestroyWorldContext(World);
+	World->DestroyWorld(false);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMajicLightFunctionTest, "Majic.LightFixture.LightFunction", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMajicLightFunctionTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	ALightFixtureActor* Light = World->SpawnActor<ALightFixtureActor>();
+	Light->FixtureClass = TSoftClassPtr<AActor>(FSoftObjectPath(TEXT("/Game/Majic_Gear/Lighting/BP_Aura.BP_Aura_C")));
+	Light->RerunConstructionScripts();
+
+	FDMXEntityFixtureTypeConstructionParams TypeParams;
+	TypeParams.ParentDMXLibrary = NewObject<UDMXLibrary>(GetTransientPackage());
+	TypeParams.Modes = {FDMXFixtureMode()};
+	FDMXEntityFixturePatchConstructionParams PatchParams;
+	PatchParams.FixtureTypeRef.SetEntity(UDMXEntityFixtureType::CreateFixtureTypeInLibrary(TypeParams, TEXT("Type"), false));
+	UDMXEntityFixturePatch* Patch = UDMXEntityFixturePatch::CreateFixturePatchInLibrary(PatchParams, TEXT("Patch"), false);
+	Light->DMX->SetFixturePatch(Patch);
+	Light->RebuildFixture();
+
+	ADMXFixtureActor* Aura =Cast<ADMXFixtureActor>(Light->FindComponentByClass<UChildActorComponent>()->GetChildActor());
+	if (TestNotNull(TEXT("aura"), Aura) && TestNotNull(TEXT("its light function"), Aura->DynamicMaterialSpotLight.Get()))
+	{
+		// A leftover copy on the spotlight, as after a rebuild. The next DMX frame must replace it.
+		Aura->SpotLight->SetLightFunctionMaterial(UMaterialInstanceDynamic::Create(Aura->SpotLightMaterialInstance, GetTransientPackage()));
+		Patch->OnFixturePatchReceivedDMXNative.Broadcast(Patch, FDMXNormalizedAttributeValueMap());
+		TestTrue(TEXT("spotlight uses the live light function"), Aura->SpotLight->LightFunctionMaterial == Aura->DynamicMaterialSpotLight);
 	}
 
 	GEngine->DestroyWorldContext(World);

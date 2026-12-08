@@ -290,11 +290,26 @@ void ALightFixtureActor::UnbindFixturePatch()
 	}
 }
 
+// A rebuild can put the spotlight's previous light function back. That copy no longer gets DMX
+// values, so its dimmer stays where it was and can black out the light.
+static void ReconnectLightFunction(AActor* Fixture)
+{
+	ADMXFixtureActor* DMXFixture = Cast<ADMXFixtureActor>(Fixture);
+	if (DMXFixture && DMXFixture->SpotLight && DMXFixture->DynamicMaterialSpotLight)
+	{
+		DMXFixture->SpotLight->SetLightFunctionMaterial(DMXFixture->DynamicMaterialSpotLight);
+	}
+}
+
 void ALightFixtureActor::PushDMXValuesToSpawnedFixture(const FDMXNormalizedAttributeValueMap& ValuePerAttribute)
 {
 	if (ADMXFixtureActorBase* DMXFixtureActor = Cast<ADMXFixtureActorBase>(GetSpawnedFixtureActor()))
 	{
 		DMXFixtureActor->PushNormalizedValuesPerAttribute(ValuePerAttribute);
+	}
+	if (!GoboMaterialInstance)
+	{
+		ReconnectLightFunction(GetSpawnedFixtureActor());
 	}
 
 	if (const AActor* Fixture = GetSpawnedFixtureActor())
@@ -357,6 +372,11 @@ void ALightFixtureActor::ApplyLightRenderingSettings()
 		{
 			LightComponent->SetCastShadows(bCastShadows);
 		}
+	}
+
+	if (!GoboMaterialInstance)
+	{
+		ReconnectLightFunction(ChildActor);
 	}
 }
 
