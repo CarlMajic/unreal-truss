@@ -355,7 +355,7 @@ void ALightFixtureActor::ApplyLightRenderingSettings()
 	{
 		if (LightComponent)
 		{
-			LightComponent->SetCastShadows(bCastShadows && !LightComponent->ComponentHasTag(TEXT("MajicNoShadows")));
+			LightComponent->SetCastShadows(bCastShadows);
 		}
 	}
 }

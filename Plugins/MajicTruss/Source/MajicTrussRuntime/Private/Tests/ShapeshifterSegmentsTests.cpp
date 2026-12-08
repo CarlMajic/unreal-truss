@@ -177,14 +177,14 @@ bool FShapeshifterBlueprintTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("section lights survive"), SectionLights().Num(), 7);
 		for (const USpotLightComponent* Spot : SectionLights())
 		{
-			TestFalse(TEXT("play leaves section shadows off"), bool(Spot->CastShadows));
+			TestTrue(TEXT("play leaves section shadows on"), bool(Spot->CastShadows));
 		}
 
 		Light->RerunConstructionScripts();
 		TestTrue(TEXT("no duplicates after rerun"), SectionLights().Num() <= 7);
 		for (const USpotLightComponent* Spot : SectionLights())
 		{
-			TestFalse(TEXT("rerun leaves section shadows off"), bool(Spot->CastShadows));
+			TestTrue(TEXT("rerun leaves section shadows on"), bool(Spot->CastShadows));
 		}
 	}
 
@@ -271,7 +271,8 @@ bool FShapeshifterApplyTest::RunTest(const FString& Parameters)
 	for (const USpotLightComponent* Light : Lights)
 	{
 		const bool bSecond = Light->GetAttachParent() == Pivots[2];
-		TestEqual(TEXT("intensity"), Light->Intensity, bSecond ? 300.0f : 0.0f);
+		// 2000 into a 17 degree beam, shared by seven sections.
+		TestEqual(TEXT("intensity"), Light->Intensity, bSecond ? 4140.0f : 0.0f, 10.0f);
 		TestEqual(TEXT("inner cone"), Light->InnerConeAngle, 5.0f);
 		if (bSecond)
 		{
@@ -284,6 +285,27 @@ bool FShapeshifterApplyTest::RunTest(const FString& Parameters)
 
 	Driver->ApplyDMX(MakePatch({1}), FDMXNormalizedAttributeValueMap());
 	TestEqual(TEXT("other mode leaves pivots alone"), Pivots[2]->GetRelativeRotation().Yaw, 18.0, 0.01);
+
+	TArray<UStaticMeshComponent*> Meshes;
+	Pivots[2]->GetOwner()->GetComponents(Meshes);
+	int32 Cones = 0;
+	for (const UStaticMeshComponent* Mesh : Meshes)
+	{
+		if (Mesh->GetName().StartsWith(TEXT("SectionBeam")))
+		{
+			++Cones;
+			TestEqual(TEXT("only a lit section shows its cone"), Mesh->IsVisible(), Mesh->GetAttachParent() == Pivots[2]);
+			// The engine's cone mesh runs along its negative Z.
+			for (const USpotLightComponent* Light : Lights)
+			{
+				if (Light->GetAttachParent() == Mesh->GetAttachParent())
+				{
+					TestTrue(TEXT("cone points where its light does"), FVector::DotProduct(-Mesh->GetUpVector(), Light->GetForwardVector()) > 0.99);
+				}
+			}
+		}
+	}
+	TestEqual(TEXT("one cone per section"), Cones, 7);
 
 	Driver->ResetSections();
 	TestEqual(TEXT("reset straightens"), Pivots[2]->GetRelativeRotation().Yaw, 0.0, 0.01);

@@ -8,6 +8,7 @@
 class UDMXEntityFixturePatch;
 class UMaterialInstanceDynamic;
 class UMaterialInterface;
+class UStaticMeshComponent;
 class USpotLightComponent;
 
 struct FShapeshifterSection
@@ -42,7 +43,7 @@ public:
 	float SectionRangeDegrees = 18.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Shapeshifter")
-	float SectionIntensityMax = 300.0f;
+	float IntensityScale = 1.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Shapeshifter")
 	float SectionDistanceMax = 1000.0f;
@@ -53,6 +54,14 @@ public:
 	/** Full angle of the evenly lit centre of each beam; it fades out from here to BeamAngle. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Shapeshifter")
 	float InnerBeamAngle = 10.0f;
+
+	/** The visible cone from each section. Turn off if several heads cost too much frame rate. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Shapeshifter")
+	bool bShowBeams = true;
+
+	/** Width of each cone where it leaves the section, in cm. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Shapeshifter")
+	float LensRadius = 5.0f;
 
 	/** Spotlight rotation relative to its section pivot. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Shapeshifter")
@@ -80,6 +89,8 @@ private:
 		TWeakObjectPtr<USceneComponent> Pivot;
 		TWeakObjectPtr<USpotLightComponent> Light;
 		TWeakObjectPtr<UMaterialInstanceDynamic> Lens;
+		TWeakObjectPtr<UStaticMeshComponent> Beam;
+		TWeakObjectPtr<UMaterialInstanceDynamic> BeamMaterial;
 		FQuat AuthoredRotation = FQuat::Identity;
 	};
 

@@ -78,7 +78,7 @@ does not write changes to imported lights back into those records.
 Channel 11 is the master dimmer, 10 the shutter (closed below 24, strobe to 229, open from 230),
 9 the random strobe and 8 the color function. The center uses 26-31 (red, green, blue, function,
 dimmer). Outer section n starts at 32 + 8(n-1): pan, tilt, red, green, blue, function, dimmer.
-Outer sections move 18 degrees each way. Strobe and color cycle speeds are estimates; turn on
+Each section has its own visible cone and casts shadows (the head itself does not). Outer sections move 18 degrees each way. Strobe and color cycle speeds are estimates; turn on
 Realtime in the viewport to see them.
 
 Channel 17 (PositionEffect) moves the outer sections: 8-69 flower, 70-131 wave, 132-193 circle,

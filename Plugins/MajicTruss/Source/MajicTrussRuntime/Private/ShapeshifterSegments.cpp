@@ -3,9 +3,11 @@
 #include "Components/SpotLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "DMXFixtureActor.h"
+#include "Engine/StaticMesh.h"
 #include "Game/DMXComponent.h"
 #include "Library/DMXEntityFixturePatch.h"
 #include "Library/DMXEntityFixtureType.h"
+#include "LightFixtureActor.h"
 #include "Materials/MaterialInstanceDynamic.h"
 
 namespace
@@ -52,6 +54,18 @@ namespace
 	FName SectionLightName(int32 Index)
 	{
 		return FName(*FString::Printf(TEXT("SectionLight%d"), Index));
+	}
+
+	FName SectionBeamName(int32 Index)
+	{
+		return FName(*FString::Printf(TEXT("SectionBeam%d"), Index));
+	}
+
+	// The brightness one section gets of the head's output.
+	float SectionOutput(const AActor* Owner, float Scale)
+	{
+		const ADMXFixtureActor* Fixture = Cast<ADMXFixtureActor>(Owner);
+		return Scale * (Fixture ? Fixture->LightIntensityMax * Fixture->SpotlightIntensityScale : 2000.0f) / SectionCount;
 	}
 
 	// The LEDs are the small meshes attached to the section's mesh.
@@ -208,6 +222,10 @@ void UShapeshifterSegmentsComponent::ResetSections()
 		{
 			Light->SetIntensity(0.0f);
 		}
+		if (UStaticMeshComponent* Beam = FindObjectFast<UStaticMeshComponent>(Owner, SectionBeamName(Index)))
+		{
+			Beam->SetVisibility(false);
+		}
 		USceneComponent* Pivot = FindPivot(Owner, Index);
 		if (!Pivot)
 		{
@@ -262,7 +280,15 @@ void UShapeshifterSegmentsComponent::Render()
 		const FSectionParts& Part = Parts[Index];
 		Part.Pivot->SetRelativeRotation(Part.AuthoredRotation * FRotator(0.0f, Section.Pan, Section.Tilt).Quaternion());
 		Part.Light->SetLightColor(Section.Color);
-		Part.Light->SetIntensity(Section.Dimmer * SectionIntensityMax);
+		// The same brightness rule as other fixtures, with the head's output shared by the sections.
+		const float Steradians = UE_TWO_PI * (1.0f - Part.Light->GetCosHalfConeAngle());
+		Part.Light->SetIntensity(Section.Dimmer * SectionOutput(GetOwner(), IntensityScale) / FMath::Max(Steradians, KINDA_SMALL_NUMBER));
+		if (Part.BeamMaterial.IsValid())
+		{
+			Part.BeamMaterial->SetVectorParameterValue(TEXT("DMX Color"), Section.Color);
+			Part.BeamMaterial->SetScalarParameterValue(TEXT("DMX Dimmer"), Section.Dimmer);
+			Part.Beam->SetVisibility(bShowBeams && Section.Dimmer > 0.0f);
+		}
 		if (Part.Lens.IsValid())
 		{
 			Part.Lens->SetVectorParameterValue(TEXT("Color"), Section.Color * Section.Dimmer);
@@ -310,9 +336,8 @@ bool UShapeshifterSegmentsComponent::CreateParts()
 			Light = NewObject<USpotLightComponent>(Owner, SectionLightName(Index), RF_Transient);
 			Light->SetMobility(EComponentMobility::Movable);
 			Light->SetupAttachment(Pivot);
-			Light->SetCastShadows(false);
-			// Tells the light fixture wrapper not to turn shadows back on.
-			Light->ComponentTags.Add(TEXT("MajicNoShadows"));
+			const ALightFixtureActor* Wrapper = Cast<ALightFixtureActor>(Owner->GetParentActor());
+			Light->SetCastShadows(!Wrapper || Wrapper->bCastShadows);
 			Light->RegisterComponent();
 		}
 		Light->SetRelativeRotation(BeamRotation);
@@ -320,6 +345,35 @@ bool UShapeshifterSegmentsComponent::CreateParts()
 		Light->SetInnerConeAngle(InnerBeamAngle * 0.5f);
 		Light->SetAttenuationRadius(SectionDistanceMax);
 		Part.Light = Light;
+
+		// The visible cone in the air, drawn the way the engine's DMX fixtures draw theirs.
+		UStaticMeshComponent* Beam = FindObjectFast<UStaticMeshComponent>(Owner, SectionBeamName(Index));
+		if (!IsValid(Beam))
+		{
+			Beam = NewObject<UStaticMeshComponent>(Owner, SectionBeamName(Index), RF_Transient);
+			Beam->SetMobility(EComponentMobility::Movable);
+			Beam->SetupAttachment(Pivot);
+			Beam->SetUsingAbsoluteScale(true);
+			Beam->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Beam->SetCastShadow(false);
+			Beam->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/DMXFixtures/LightFixtures/Meshes/SM_Beam_RM.SM_Beam_RM")));
+			Beam->SetVisibility(false);
+			Beam->RegisterComponent();
+		}
+		// The cone mesh runs along its negative Z axis.
+		Beam->SetRelativeRotation(FRotationMatrix::MakeFromZ(-BeamRotation.Vector()).Rotator());
+		if (UMaterialInterface* Source = LoadObject<UMaterialInterface>(nullptr, TEXT("/DMXFixtures/LightFixtures/DMX_Materials/MI_Beam.MI_Beam")))
+		{
+			UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(Source, this);
+			Material->SetFlags(RF_Transient);
+			Material->SetScalarParameterValue(TEXT("DMX Max Light Distance"), SectionDistanceMax);
+			Material->SetScalarParameterValue(TEXT("DMX Max Light Intensity"), SectionOutput(Owner, IntensityScale));
+			Material->SetScalarParameterValue(TEXT("DMX Zoom"), BeamAngle);
+			Material->SetScalarParameterValue(TEXT("DMX Lens Radius"), LensRadius);
+			Beam->SetMaterial(0, Material);
+			Part.Beam = Beam;
+			Part.BeamMaterial = Material;
+		}
 
 		UMaterialInstanceDynamic* Lens = LensMaterial ? UMaterialInstanceDynamic::Create(LensMaterial, this) : nullptr;
 		if (!Lens)
@@ -332,6 +386,20 @@ bool UShapeshifterSegmentsComponent::CreateParts()
 		{
 			Led->SetMaterial(LensMaterialSlot, Lens);
 			Part.Lens = Lens;
+		}
+	}
+
+	// The section lights sit inside the head, so the head must not shadow them.
+	TArray<USceneComponent*> HeadParts;
+	if (const USceneComponent* Head = Parts[0].Pivot->GetAttachParent())
+	{
+		Head->GetChildrenComponents(true, HeadParts);
+	}
+	for (USceneComponent* HeadPart : HeadParts)
+	{
+		if (UStaticMeshComponent* Mesh = Cast<UStaticMeshComponent>(HeadPart))
+		{
+			Mesh->SetCastShadow(false);
 		}
 	}
 
