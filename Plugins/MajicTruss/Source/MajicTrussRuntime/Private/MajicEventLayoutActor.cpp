@@ -1,4 +1,5 @@
 #include "MajicEventLayoutActor.h"
+#include "BlackPipeActor.h"
 
 #include "DrapeRunActor.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -46,6 +47,7 @@ const TCHAR* TypeMbp = TEXT("mbp_wall");
 const TCHAR* TypeVideoWall = TEXT("video_wall");
 const TCHAR* TypeLightMount = TEXT("light_mount");
 const TCHAR* TypeFloorLight = TEXT("floor_light");
+const TCHAR* TypeBlackPipe = TEXT("black_pipe");
 
 // ---- JSON helpers ----------------------------------------------------------------------
 
@@ -1188,6 +1190,105 @@ void ExportActors(UWorld& World, const TCHAR* Type, const TCHAR* IdPrefix, const
 		OutItems.Add(MoveTemp(Item));
 	}
 }
+
+// ---- Black pipe ----------------------------------------------------------------------
+
+// An item-relative [x, y, z] in feet as a point in the file frame, in cm.
+bool PipePoint(const FObj& Object, const TCHAR* Key, const FMajicLayoutItem& Item, FVector& Out)
+{
+	const TArray<TSharedPtr<FJsonValue>>* Values = nullptr;
+	if (!Object.IsValid() || !Object->TryGetArrayField(Key, Values) || Values->Num() != 3)
+	{
+		return false;
+	}
+	const FVector Local((*Values)[0]->AsNumber(), (*Values)[1]->AsNumber(), (*Values)[2]->AsNumber());
+	Out = (FRotator(0, Item.RotationDeg, 0).RotateVector(Local) + FVector(Item.XFt, Item.YFt, 0)) * CmPerFoot;
+	return true;
+}
+
+// Where the level's uprights are now, even if moved, in the file frame.
+TArray<MajicBlackPipe::FLine> LevelUprights(UWorld& World)
+{
+	TArray<MajicBlackPipe::FLine> Out;
+	for (TActorIterator<ABlackPipeActor> It(&World); It; ++It)
+	{
+		if (It->UprightLengthCm <= 0.0)
+		{
+			continue;
+		}
+		const FVector Bottom = It->GetActorTransform().TransformPosition(FVector(0, 0, It->UprightBaseCm));
+		const FVector Top = It->GetActorTransform().TransformPosition(FVector(0, 0, It->UprightBaseCm + It->UprightLengthCm));
+		Out.Add({ FVector(Bottom.X, -Bottom.Y, Bottom.Z), FVector(Top.X, -Top.Y, Top.Z) });
+	}
+	return Out;
+}
+
+ABlackPipeActor* ImportBlackPipe(UWorld& World, const FMajicLayoutItem& Item, TArray<FString>& Notes, FString& Error)
+{
+	const FString Shape = Str(Item.Params, TEXT("shape"), TEXT(""));
+	TArray<MajicBlackPipe::FPart> Parts;
+	double BaseCm = 0.0;
+	double LengthCm = 0.0;
+	if (Shape == TEXT("upright"))
+	{
+		const int32 LengthIn = FMath::RoundToInt32(Num(Item.Params, TEXT("length_in"), 0));
+		BaseCm = Num(Item.Params, TEXT("z_ft"), 0) * CmPerFoot;
+		LengthCm = LengthIn * 2.54;
+		if (!MajicBlackPipe::PlanUpright(FVector(Item.XFt * CmPerFoot, Item.YFt * CmPerFoot, BaseCm), LengthIn, Parts, Error))
+		{
+			return nullptr;
+		}
+	}
+	else if (Shape == TEXT("crossbar"))
+	{
+		MajicBlackPipe::FLine Bar;
+		if (!PipePoint(Item.Params, TEXT("start_ft"), Item, Bar.Start) || !PipePoint(Item.Params, TEXT("end_ft"), Item, Bar.End))
+		{
+			Error = TEXT("a crossbar needs start_ft and end_ft");
+			return nullptr;
+		}
+		if (!MajicBlackPipe::PlanCrossbar(Bar, Flag(Item.Params, TEXT("opposite_side"), false), LevelUprights(World), Parts, Notes, Error))
+		{
+			return nullptr;
+		}
+	}
+	else if (Shape == TEXT("grid"))
+	{
+		TArray<MajicBlackPipe::FLine> Runs;
+		for (const FObj& Run : ObjectList(Item.Params, TEXT("runs")))
+		{
+			MajicBlackPipe::FLine Line;
+			if (!PipePoint(Run, TEXT("start_ft"), Item, Line.Start) || !PipePoint(Run, TEXT("end_ft"), Item, Line.End))
+			{
+				Error = TEXT("every grid run needs start_ft and end_ft");
+				return nullptr;
+			}
+			Runs.Add(Line);
+		}
+		if (!MajicBlackPipe::PlanGrid(Runs, Flag(Item.Params, TEXT("reverse_layers"), false), Parts, Notes, Error))
+		{
+			return nullptr;
+		}
+	}
+	else
+	{
+		Error = FString::Printf(TEXT("unknown black pipe shape \"%s\""), *Shape);
+		return nullptr;
+	}
+
+	ABlackPipeActor* Pipe = SpawnActorAtOrigin<ABlackPipeActor>(World);
+	if (!Pipe || !Pipe->Build(Parts, Item.XFt, Item.YFt, Item.RotationDeg, Error))
+	{
+		if (Pipe)
+		{
+			Pipe->Destroy();
+		}
+		return nullptr;
+	}
+	Pipe->UprightBaseCm = BaseCm;
+	Pipe->UprightLengthCm = LengthCm;
+	return Pipe;
+}
 }
 
 AMajicEventLayoutActor::AMajicEventLayoutActor()
@@ -1327,6 +1428,54 @@ bool AMajicEventLayoutActor::ImportLayoutFile(const FString& FilePath, TArray<FS
 			OutLines.Add(FString::Printf(TEXT("'%s': %s"), *Item.Id, *Note));
 		}
 		++Built;
+	}
+
+	// Uprights first: crossbars clamp to them.
+	TArray<const FMajicLayoutItem*> Pipes;
+	TSet<FString> Unbuilt;
+	for (const FMajicLayoutItem& Item : Doc.Items)
+	{
+		if (Item.Type == TypeBlackPipe)
+		{
+			Pipes.Add(&Item);
+		}
+		else if (Item.Type != TypeStage && Item.Type != TypeTruss && Item.Type != TypeDrape && Item.Type != TypeMbp
+			&& Item.Type != TypeVideoWall && Item.Type != TypeLightMount && Item.Type != TypeFloorLight)
+		{
+			Unbuilt.Add(Item.Type);
+		}
+	}
+	Pipes.StableSort([](const FMajicLayoutItem& A, const FMajicLayoutItem& B)
+	{
+		return Str(A.Params, TEXT("shape"), TEXT("")) == TEXT("upright") && Str(B.Params, TEXT("shape"), TEXT("")) != TEXT("upright");
+	});
+	for (const FMajicLayoutItem* Item : Pipes)
+	{
+		if (ExistingIds.Contains(Item->Id))
+		{
+			OutLines.Add(FString::Printf(TEXT("Skipped '%s': already in the level."), *Item->Id));
+			continue;
+		}
+		TArray<FString> Notes;
+		FString ItemError;
+		ABlackPipeActor* Pipe = ImportBlackPipe(*World, *Item, Notes, ItemError);
+		if (!Pipe)
+		{
+			OutLines.Add(FString::Printf(TEXT("Failed '%s': %s"), *Item->Id, *ItemError));
+			++Skipped;
+			continue;
+		}
+		SetActorName(Pipe, Item->Name);
+		StampActor(Pipe, Item->Id, Item->Name, Item->Params);
+		for (const FString& Note : Notes)
+		{
+			OutLines.Add(FString::Printf(TEXT("'%s': %s"), *Item->Id, *Note));
+		}
+		++Built;
+	}
+	for (const FString& Type : Unbuilt)
+	{
+		OutLines.Add(FString::Printf(TEXT("Unreal does not build '%s' items; they stay in the file."), *Type));
 	}
 
 	TMap<FString, ATrussStructureActor*> Trusses;
